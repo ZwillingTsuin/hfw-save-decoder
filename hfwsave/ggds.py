@@ -96,9 +96,10 @@ def sections(body):
     Split a save body into its parts (offsets into body). Nothing is compressed or encrypted:
       0x000            build string + fixed header (player transform doubles etc.)
       0x1fc            OBJECTS: varint-encoded RTTI object stream (low entropy)
-      trailer[-2]+0x1fc  second table (refs?), up to the schema
-      schema           u8 1, u8 1, u32 0, u32 strtab_size(0x2000), then strtab_size bytes of
-                       NUL-separated type/field names
+      trailer[-2]+0x1fc  "table2": the end of the objects, the object index and the schema's type list
+      schema           the key is historical: it starts shortly before the string table (u32 size, 0x2000), then
+                       strtab_size bytes of NUL-separated type/field names. Ref list and string table header sit
+                       in front of it (docs/FORMAT.md "Blocks around the schema")
       name index       u32 n, n x (u32 hash, u32 offset into strtab)
       GUIDS            deduplicated 16-byte GUIDs in count-prefixed groups
       trailer          last 8 bytes: u32 a, u32 b  (a + 0x1fc = second table, b + 0x1fc + 508 ~ schema)

@@ -18,6 +18,7 @@ def fake_save(body, refs=(), types=(), strtab=b"\0"):
     sv.strtab = strtab
     sv.fieldless = set()
     sv.used = bytearray(len(sv.b))
+    sv.outer = []
     sv.bad_refs = 0
     sv.strict = False
     sv.stack, sv.fail_at, sv.owner, sv.soft_errors = [], None, None, []
@@ -156,6 +157,52 @@ class Blocks(unittest.TestCase):
         block, end = decoder.map_reveal(fake_save(data), 0, decompress=True)
         self.assertEqual(block["Tiles"], [[3, 190, 16, pixels]])
         self.assertEqual(end, len(data))
+
+
+class OuterBlocks(unittest.TestCase):
+    STRTAB = b"\x00player\x00Thing\x00"                       # offsets: "" = 0, player = 1, Thing = 8
+
+    def test_player_key(self):
+        sv = fake_save(b"\x00\x01\x04\x01", strtab=self.STRTAB)
+        self.assertEqual(decoder.player_key(sv, 0), ({"Name": "player", "Value0": 4, "Value1": 1}, 4))
+        for bad in (b"\x00\x08\x04\x01", b"\x00\x01\x05\x01", b"\x00\x01\x04\x00"):
+            with self.assertRaises(ValueError):
+                decoder.player_key(fake_save(bad, strtab=self.STRTAB), 0)
+
+    def test_object_index(self):
+        sv = fake_save(b"\x01\x00\x08\x02\x03\x05", strtab=self.STRTAB)
+        self.assertEqual(decoder.object_index(sv, 0), ([{"Type": "Thing", "Ids": [3, 5]}], 6))
+        self.assertEqual(sv.outer, [(0, 6)])
+        with self.assertRaises(ValueError):             # the same id twice
+            decoder.object_index(fake_save(b"\x01\x00\x08\x02\x03\x03", strtab=self.STRTAB), 0)
+
+    def test_object_index_check(self):
+        index = [{"Type": "Thing", "Ids": [3, 5]}, {"Type": "Story", "Ids": [1]}]
+        tree = {"A": {"_type": "Thing", "_id": 3, "x": [{"_type": "Thing", "_id": 5}]},
+                "B": {"_type": "QuestSystem", "_id": 1}}
+        ok = {"missing": [], "extra": [], "renamed": []}
+        self.assertEqual(decoder.check_object_index(index, tree), ok)
+        del tree["A"]["x"]
+        self.assertEqual(decoder.check_object_index(index, tree)["missing"], [5])
+        tree["C"] = {"_type": "Other", "_id": 5}
+        self.assertEqual(decoder.check_object_index(index, tree)["renamed"], [(5, "Thing", "Other")])
+        tree["D"] = {"_type": "Thing", "_id": 9}
+        self.assertEqual(decoder.check_object_index(index, tree)["extra"], [9])
+
+    def test_type_count(self):
+        sv = fake_save(b"\x02\x00", types=[{"name": "a", "fields": []}, {"name": "b", "fields": []}])
+        sv.schema_at = 2
+        self.assertEqual(decoder.type_count(sv), 0)
+        sv.types.pop()
+        with self.assertRaises(ValueError):
+            decoder.type_count(sv)
+
+    def test_ref_list(self):
+        body = (b"\x01\x00\x00" + REF + bytes([1, 1, 0, 0, 0]) + struct.pack("<I", len(self.STRTAB)) + b"Always")
+        sv = fake_save(body, refs={REF: GUID}, strtab=self.STRTAB)
+        self.assertEqual(decoder.ref_list(sv, 0), ([GUID], 14))
+        with self.assertRaises(ValueError):             # wrong string table size in the header
+            decoder.ref_list(fake_save(body, refs={REF: GUID}, strtab=self.STRTAB + b"\x00"), 0)
 
 
 class TreeViews(unittest.TestCase):

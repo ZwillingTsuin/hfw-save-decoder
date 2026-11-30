@@ -13,9 +13,11 @@ All offsets, addresses and observations refer to the **PC version 1.5.80.0** (bu
 | Field names and types | solved: schema embedded in every save |
 | Custom serialization | solved for the blocks listed in [FORMAT.md](FORMAT.md) |
 | Fog of war | solved |
+| Object index and ref list around the schema | structure solved |
+| "6 unknown bytes" before `PlayerRestoreState` | structure solved: `"player"` + 2 bytes |
 | Runtime ids (discovery, loot containers, equipment) | rules solved; some ids unresolved |
 | Streaming block in the header | **open** |
-| 6 bytes before `PlayerRestoreState` | **open** |
+| Name index entries, fixed start, a few bytes before the type count | **not parsed** |
 | Start of FactDatabase / SceneManager | found by search, **open** |
 | Meaning of several fields | **open** |
 | Custom map markers | not found in the save |
@@ -31,6 +33,9 @@ All offsets, addresses and observations refer to the **PC version 1.5.80.0** (bu
 - **Join against the game data.** A local database of the game's data objects (GUID, type, fields, texts,
   references) turns "unknown GUID" into a named fact, item or quest.
 - **Strict mode** instead of trusting a coverage number.
+- **Try the primitives you already know on every unknown byte first:** string offset, GUID reference, compact int,
+  count + list. Do this before looking for a counter that matches a number or inventing a meaning.
+- **List every unparsed range** instead of reporting only a percentage.
 
 The binary diff used early on works per section and re-synchronizes on 24-byte windows that are unique in the second
 file; a generic diff library was not practical for these blobs.
@@ -119,14 +124,41 @@ Known layout: see [FORMAT.md](FORMAT.md#header-before-the-facts). What else was 
 | further structure seen | after 26 zero bytes: 7 u32 values that were the same in all saves examined at that time (90, 40, 184, 109, 189, 151, 24), then lists of `(ref, ref)` with a repeated second ref and sorted lists of runtime ids |
 | HZD grammar: strategy type name + GUID + data; tile based strategy = n x (GUID, GUID), then n x (GUID, u8, GUID) | does **not** fit as is: the second value is not always a valid GUID reference |
 
-## 6 bytes before PlayerRestoreState (open)
+## Streaming block: open
 
-`00 | 81 xx 00 | 04 (06 in a few saves) | 01`
+See "Header before the facts" above for what was observed.
 
-- the compact int ranges from 175 to 206 and grows roughly, not monotonically, over a playthrough
-- in one test series it was 16 higher while a workbench job existed (the same step added one quest, five job
-  machines and one upgrade job entry)
-- does not match the number of quests, object ids, merchants or loot containers
+**Lead, not proven (found after the notes above):** the second value of the 4-byte entries looks like a **string
+table offset of a strategy type name**.
+
+- every string table contains four strategy type names that the schema never uses, at the same offsets in all 441
+  saves: `AlwaysLoaded...` 0, `GraphProgram...` 38, `AreaBased...` 76, `TileBased...StreamingStrategyInstance` 111
+- the frequent second values 0, 38 and 76 are exactly the first three of these offsets
+- the "332" noted above is `4c 01`: probably offset 76 followed by a separate byte `01`, not a number of its own
+- matches of these offsets come in runs by strategy (AlwaysLoaded, GraphProgram, AreaBased), with TileBased followed
+  by other data, then further shorter runs
+- **not** explained by this: the seven u32 values at the start (90, 40, 184, ...). They are not string offsets: 40
+  and 90 point into the middle of a name
+
+If this holds, the block is a list of (strategy name, reference) pairs with extra data per strategy, close to what
+HZD does. Next: parse it as such in every save, settle the order within a pair and the role of the extra byte, and
+find the counts that delimit the runs.
+
+## Solved late: three blocks and a lesson
+
+All three were checked on 441 saves.
+
+| Block | What it is | Why it was missed |
+|---|---|---|
+| "6 unknown bytes" `00 81 xx 00 04 01` | `String "player"`, u8, u8 | `xx` was read as a number that "grows over the playthrough" (175 to 217) and was correlated with quest, object, merchant and container counts. It is the **string table offset** of `player`, which moves when strings are added (for example while a workbench job exists) |
+| 3 to 7 KB after the objects | object index: type name, count, object ids | the coverage number did not count it, but it was never **listed** as a gap |
+| 1 to 2 KB after the schema | count x (empty string, reference), up to the string table header | the same |
+
+The 98.7 % "body explained" of the first version hid both regions in its remaining 1.3 %, and counted the fixed start
+as explained although nothing read it.
+
+The object index is worth knowing about early: it lists every object id with its type, so it **proves for every
+single save that no object was missed or invented**.
 
 ## Strict mode findings
 
@@ -309,21 +341,23 @@ No format here should be taken over from HZD without checking it against HFW sav
 
 Ordered from what looks cheapest. These are suggestions, not tested results.
 
-1. **6 bytes before `PlayerRestoreState`.** Correlate the number with further counters over many saves. If nothing
-   matches, find the serializer of the player state (RTTI name -> vtable -> serializer) and read what it writes just
-   before.
-2. **Streaming block.** Do not rely on test pairs. Find the serializer of the streaming strategy classes through
-   RTTI and read the write code. Use the HZD grammar as the first hypothesis and the resolved runtime ids to check
-   candidate values.
-3. **Searched start points.** Should follow from item 2: with a known block length in front, the search becomes a
-   cross-check.
-4. **Unresolved runtime ids.** Look at the remaining call sites of `v3`. Try the data section brute force described
+1. **Small unparsed ranges.** The name index (find the hash function over the strings, then verify every entry),
+   the 7 or 10 bytes before the type count, and trailer `b`.
+2. **Streaming block.** Follow the string offset lead above, using only the data. Test pairs do not help here. If the
+   data is not enough, find the serializer of the streaming strategy classes through RTTI and read the write code
+   (`types.json` has the classes, but no fields for the `...Instance` types).
+3. **Fixed start** (476 bytes), then the **searched start points**: with every block in front parsed, the search
+   becomes a cross-check.
+4. **Byte-exact round trip:** write the decoded data back out in memory and compare it with the original. No range
+   may be passed through unread, otherwise the test proves nothing; compressed map tiles are the exception, because
+   compressing them again need not give the same bytes.
+5. **Unresolved runtime ids.** Look at the remaining call sites of `v3`. Try the data section brute force described
    above for constants. Other possibilities: constants stored in game data, other nesting forms, scenes that a
    reference walk over the game data does not reach.
-5. **Two active jobs.** One save with a workbench job and a trading job at the same time decides the open question of
+6. **Two active jobs.** One save with a workbench job and a trading job at the same time decides the open question of
    the quest system tail.
-6. **Unknown meanings** (world clock fields, lists after the facts, encounter timers, other menu badge lists, small
+7. **Unknown meanings** (ref list, player key bytes, world clock fields, lists after the facts, encounter timers, other menu badge lists, small
    map tiles and map points, the byte per spawn entry): one-action test pairs, compared as decoded trees.
-7. **Names:** see the section above.
-8. **Other versions and platforms** are untested. `python cli.py <save> --strict` shows the first block and offset
+8. **Names:** see the section above.
+9. **Other versions and platforms** are untested. `python cli.py <save> --strict` shows the first block and offset
    where a layout differs.

@@ -24,14 +24,17 @@ Offsets are relative to the start of the body.
 
 | Section | Where | What |
 |---|---|---|
-| fixed start | 0x000 | build string, small fields |
+| fixed start | 0x000 | build string, then bytes that are **not parsed** |
 | objects | 0x1fc .. `a` + 0x200 | the object stream. The player position (3 x f64) sits at 0x200 |
-| table2 | .. schema | records not fully understood; the schema's type list starts in here |
-| schema | | type list (below), then `01 01 00000000`, u32 string table size (0x2000) |
+| object index | directly after | list of all objects by type (below) |
+| 7 or 10 bytes | | not parsed |
+| type count | | u8 number of types, `00` |
+| schema | | type list (below) |
+| ref list | | count x reference (below), then `01 01 00 00 00`, u32 string table size (0x2000) |
 | string table | | NUL-separated type, field and value strings |
-| name index | | u32 n, n x (u32 hash, u32 offset into the string table) |
+| name index | | u32 n, then n x 8 bytes, probably (u32 hash, u32 string offset); **only n is read** |
 | GUID table | .. end - 8 | 16-byte GUIDs in count-prefixed groups |
-| trailer | last 8 bytes | u32 `a`, u32 `b` (section offsets) |
+| trailer | last 8 bytes | u32 `a` (used to find the end of the objects), u32 `b` (not used) |
 
 `ggds.sections()` locates the string table by its first-used strategy name
 (`AlwaysLoadedStreamingStrategyInstance`); the u32 before it is its size.
@@ -110,12 +113,15 @@ hunting ground trial that is running, or won but not yet rewarded.
 | WorldEncounterManager | no schema fields |
 | MenuBadgeManager | no schema fields |
 | EconomyManagerRestoreState | merchants, loot containers, rolled loot, seeds |
-| 6 bytes | unexplained |
+| player key | `String "player"`, u8 (`04` or `06`), u8 `01` |
 | PlayerRestoreState | components: inventory, equipment, progression, tools, stash, ... |
 | map reveal | not in the schema |
 | ChallengeManagerRestoreState | challenge states; ends exactly at the section end |
 
 Top-level systems appear in the order of the schema's type list.
+
+The two bytes after `"player"` are not understood. The raw bytes of this block differ between saves only because the
+string table offset of `player` does.
 
 ### Header before the facts
 
@@ -212,6 +218,33 @@ of war: 64 m per pixel, the image's top-left corner is world (-8192, 8192), worl
 (verified: walking south of a campfire brightens exactly the pixels there). The other tiles and the points are not
 explained; the points are not the player's map markers.
 
+## Blocks around the schema
+
+### Object index
+
+Starts exactly where the object stream ends.
+
+```
+count (38 in a recent save), then per entry:  String type name | count k | k x object id (unsigned compact int)
+```
+
+It lists **every object that has an id**, grouped by type. In all test saves the listed ids are exactly the ids of
+the decoded objects, each once, with the same type name. The one exception, the same in every save: id 1 is listed
+as `Story` and decodes as `QuestSystem`. This makes it a completeness check that comes with every save.
+
+After it, 7 or 10 bytes are not parsed (they start with `02 04`, `02 02`, `03 04` or `03 06`), followed by
+**u8 number of types, `00`** directly in front of the first schema entry.
+
+### Ref list
+
+Starts after the last schema entry.
+
+```
+count (141 to 395) | count x ( String ""  | reference ) | 01 01 00 00 00 | u32 string table size
+```
+
+Every reference resolves to a GUID. What the list is for is unknown.
+
 ## Strict mode
 
 `decode(path, strict=True)` reads from the FactDatabase to the end of the object section without any search. Every
@@ -226,9 +259,14 @@ block must start where the previous one ended. It raises on:
 - a compound type byte that does not match the schema
 - a duplicate fact context
 - a wrong block order or a wrong end
+- a player key block with other values than those above
+- an object index that does not list exactly the decoded objects, or lists one under another type
+- a type count that does not match the schema
+- a ref list that does not end exactly at the string table header
 
-Two holes are allowed and reported: the streaming strategy data and the 6 bytes before `PlayerRestoreState`.
-Their pattern is `00 | 81 xx 00 | 04 (rarely 06) | 01`.
+`holes` reports the unparsed ranges between these parts: the streaming strategy data and the bytes before the type
+count. **They are not the only unparsed bytes of a file:** `coverage()["unread"]` (normal mode) lists every one,
+including the fixed start, the name index entries and trailer `b`.
 
 What strict mode does **not** prove: the starts of the FactDatabase and of the SceneManager list are still found by
 search; ints, bools and bytes have no plausibility check; and reading a field correctly says nothing about what it

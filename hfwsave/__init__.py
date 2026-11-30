@@ -8,6 +8,6 @@
 from .decoder import Save, coverage, decode, decode_strict, map_reveal
 from .ggds import default_save_dir, player_position, read_body, read_header, saves, thumbnail
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["Save", "coverage", "decode", "decode_strict", "map_reveal", "default_save_dir", "player_position",
            "read_body", "read_header", "saves", "thumbnail", "__version__"]

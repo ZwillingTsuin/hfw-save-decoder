@@ -61,6 +61,9 @@ def print_coverage(result):
     start = sv.sec["objects"][0]
     for a, z, why in sorted(result["gaps"]):
         print(f"  gap at {a - start:>7} ({z - a:>6} bytes): {why[:80]}")
+    print("not parsed (offsets into the body):")
+    for a, z, where in c["unread"]:
+        print(f"  {a:>7} ({z - a:>6} bytes): {where}")
 
 
 def main(argv=None):

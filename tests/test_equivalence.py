@@ -3,8 +3,8 @@ Run the decoder over real saves. No save is part of the repository; the test is 
 
   HFWSAVE_TEST_SAVES   folder with .dat saves (searched recursively). Use copies.
   HFWSAVE_REFERENCE    optional: folder of a reference implementation that has readers/hfw_save.py
-                       (the decoder this package was extracted from). Every save is then decoded by both
-                       and the results (normal and strict) must be identical.
+                       (the decoder this package was extracted from). Every save is then decoded by both, and
+                       every value both of them read must be identical (normal and strict).
   HFWSAVE_WORKERS      worker processes (default: CPU count, at most 12)
 
 Each save is decoded once per implementation and mode.
@@ -22,20 +22,32 @@ import hfwsave
 SAVES = os.environ.get("HFWSAVE_TEST_SAVES")
 REFERENCE = os.environ.get("HFWSAVE_REFERENCE")
 
+# blocks this package parses and the reference does not; everything else must be identical
+ADDED = ("PlayerKey", "ObjectIndex", "RefList")
+
+
+def shared(tree):
+    return {k: v for k, v in tree.items() if k not in ADDED}
+
 
 def fingerprint(module, path):
-    """Everything a decoder returns, as comparable text (repr also tells int from float and list from tuple)."""
+    """The decoded values as comparable text (repr also tells int from float and list from tuple). Coverage numbers,
+    gaps and holes are not compared: they describe how much a decoder reads, not what it read."""
     out, info = {}, {}
     try:
         r = module.decode(path)
-        out["normal"] = repr((r["tree"], r["gaps"], r["coverage"]))
+        out["normal"] = repr(shared(r["tree"]))
         info["coverage"] = r["coverage"]
+        info["added"] = sum(k in r["tree"] for k in ADDED)
+        info["gaps"] = sorted(why for _, _, why in r["gaps"])
     except (ValueError, IndexError, KeyError, struct.error) as e:
         out["normal"] = info["error"] = f"{type(e).__name__}: {e}"
     try:
         s = module.decode(path, strict=True)
-        out["strict"] = repr((s["ok"], s["chain"], s["holes"], s["tree"], s["error"], s["end"]))
+        chain = [x for x in s["chain"] if x[2] not in ADDED]
+        out["strict"] = repr((s["ok"], chain, shared(s["tree"]), s["error"], s["end"]))
         info["strict_ok"] = s["ok"]
+        info["holes"] = tuple(why for _, _, why in s["holes"])
     except (ValueError, IndexError, KeyError, struct.error) as e:
         out["strict"] = f"{type(e).__name__}: {e}"
         info["strict_ok"] = False
@@ -76,12 +88,32 @@ class RealSaves(unittest.TestCase):
             values = sorted(r["coverage"][key] for r in ok)
             if values:
                 print(f"  {key}: min {values[0]}, median {values[len(values) // 2]}, max {values[-1]}")
+        unread = {}
+        for r in ok:
+            per = {}
+            for a, z, where in r["coverage"]["unread"]:
+                per[where] = per.get(where, 0) + z - a
+            for where, n in per.items():
+                unread.setdefault(where, []).append(n)
+        for where, values in unread.items():
+            values.sort()
+            print(f"  not parsed, {where}: in {len(values)} saves, {values[0]} to {values[-1]} bytes "
+                  f"(median {values[len(values) // 2]})")
 
     def test_all_decode(self):
         self.assertEqual([(r["name"], r["error"]) for r in self.results if "error" in r], [])
 
     def test_all_pass_strict(self):
         self.assertEqual([r["name"] for r in self.results if not r["strict_ok"]], [])
+
+    def test_normal_mode_reads_the_outer_blocks(self):
+        self.assertEqual([r["name"] for r in self.results if r.get("added") != len(ADDED)], [])
+
+    def test_only_known_holes(self):
+        known = ("streaming strategy data (format open)", "bytes before the type count (format open)")
+        self.assertEqual([r["name"] for r in self.results if r.get("holes") != known], [])
+        self.assertEqual([(r["name"], r["gaps"]) for r in self.results
+                          if r.get("gaps") != ["streaming strategy data (format open)"]], [])
 
     @unittest.skipUnless(REFERENCE, "set HFWSAVE_REFERENCE to compare with a reference implementation")
     def test_identical_to_reference(self):

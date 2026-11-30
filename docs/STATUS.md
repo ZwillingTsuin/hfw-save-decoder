@@ -1,4 +1,4 @@
-# Status (v0.1.0)
+# Status (v0.2.0)
 
 Test set: 441 saves from one playthrough on the PC version, game version 1.5.80.0 (manual, quick, auto and other
 automatic saves). The saves are not part of the repository.
@@ -7,17 +7,31 @@ automatic saves). The saves are not part of the repository.
 |---|---|
 | saves decoded | 441 / 441 |
 | saves passing strict mode | 441 / 441 |
-| object section explained | min 99.0 %, median 99.7 %, max 99.8 % |
-| whole body explained | min 98.4 %, median 98.7 %, max 98.8 % |
+| object section parsed | min 99.0 %, median 99.7 %, max 99.8 % |
+| whole body parsed | min 99.1 %, median 99.5 %, max 99.6 % |
+| decoded objects match the save's own object index | 441 / 441 |
 
-"Explained" means read by a decoder without an error. It does not mean that every value is understood. For the
-whole body, the structural sections (schema, string table, name index, GUID table, trailer) and the fixed start
-count as explained once they parse.
+"Parsed" means a decoder actually read the bytes without an error. It does not mean that every value is understood.
+Version 0.1.0 counted some bytes as explained that nothing read (and did not list two unread regions); its body
+percentages are not comparable.
+
+## Bytes that are not parsed
+
+| Where | Size per save |
+|---|---|
+| name index entries | 2,040 to 2,264 bytes |
+| streaming strategy data (header) | 501 to 2,231 bytes (median 617) |
+| fixed start, after the build string | 476 bytes |
+| between object index and type count | 7 or 10 bytes |
+| trailer `b` | 4 bytes |
+
+`python cli.py <save> --coverage` lists them for any save.
 
 ## Decoded
 
 - file header, thumbnail, player position
 - the GUID table and the embedded schema
+- the object index (all objects by type) and the ref list behind the schema
 - FactDatabase (quest flags, trophy progress, collectables, statistics, discovery state)
 - quests: state, times, sections, objectives, tracking
 - merchants, loot containers, rolled loot
@@ -36,23 +50,22 @@ read them and ships none of them.
 
 ## Known gaps
 
-1. **Streaming strategy data** in the header (about 500 to 2200 bytes): format open. The HZD layout is a strong hint
-   (tile-based streaming strategy with (GUID, GUID) and (GUID, u8, GUID) lists) but does not fit as is. Observed:
-   4-byte entries whose second value is often one of a few numbers (0, 38, 76, 332).
-2. **6 bytes before PlayerRestoreState**: `00 | 81 xx 00 | 04 (rarely 06) | 01`. The number lies between 175 and
-   206 and grows slowly; in one test series it was 16 higher while a workbench job existed. It matches no count of quests, object
-   ids, merchants or loot containers.
+1. **Streaming strategy data** in the header: format open. There is an unproven but strong lead, see
+   [RESEARCH.md](RESEARCH.md#streaming-block-open).
+2. **Other unparsed bytes:** name index entries, fixed start, the bytes before the type count, trailer `b` (table
+   above). They have had little or no attention so far.
 3. **Two searched start points:** the FactDatabase and the SceneManager list are located by search instead of being
    read from the structure in front of them.
-4. **Unknown meaning:** the two lists after the facts, most of the world clock block, WorldEncounterManager's timed
-   entries, MenuBadgeManager's other lists, the small map tiles and the map points, one byte per spawn entry in the
-   quest system tail.
+4. **Unknown meaning:** the ref list behind the schema, the two bytes of the player key block, the two lists after
+   the facts, most of the world clock block, WorldEncounterManager's timed entries, MenuBadgeManager's other lists,
+   the small map tiles and the map points, one byte per spawn entry in the quest system tail.
 5. **Not stored or not found:** custom map markers (setting and removing them changes no decoded field).
 6. **Runtime ids** (fact contexts, loot containers) are computed by the game. The rule is known and documented in
    [RESEARCH.md](RESEARCH.md#runtime-ids), but not every id resolves yet, and the package does not map them to places
    because that needs data from the game files.
 7. **Quest system tail with two active jobs** has never been observed; strict mode would fail if the assumed layout
    is wrong.
+8. `profile.dat` has never been examined.
 
 Suggestions for closing these gaps: [RESEARCH.md](RESEARCH.md#open-problems-and-next-steps).
 

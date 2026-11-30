@@ -62,6 +62,8 @@ A decoded tree and a save's thumbnail are your personal data. Think before you s
 | World | looted containers and rolled loot, merchants, challenge results (medal, best time), entities with saved state |
 | Map | revealed map tiles and the fog of war |
 
+Every save contains an index of all its objects. The decoder checks that what it read matches that index exactly.
+
 Verified against the game with in-game screenshots: fog of war, quest tracking, inventory and stash amounts,
 medicine pouch, skill points and bought skills, machine scan and kill counters, player position. The other field
 names come from the save's own embedded schema.
@@ -71,12 +73,14 @@ names come from the save's own embedded schema.
 - **No names, only GUIDs.** Items, quests and places come out as GUIDs. Their names are in the game files, which
   this project does not read; for readable names you need your own lookup from the game data.
 - **No writing.** It cannot change or create saves.
-- **A few blocks of unknown meaning:** part of the streaming data in the header, most of the world clock, some timed
-  world encounters and menu badge lists, small map tiles and map points. The decoder reads past them safely.
+- **A few bytes are not parsed:** the streaming data in the header, most of the fixed bytes at the start, the entries
+  of the name index and a few single bytes. Every such range is listed by `--coverage`.
+- **Some parsed data has no known meaning:** most of the world clock, some timed world encounters and menu badge
+  lists, a list of references behind the schema, small map tiles and map points.
 - **Custom map markers** were not found in the save.
 - **Runtime ids** (some fact contexts, loot containers) are computed by the game; not all of them resolve yet.
 - **Only tested on PC, game version 1.5.80.0** (441 saves of one playthrough: all decode, all pass strict mode,
-  99.0 to 99.8 % of the object section explained). Saves from older versions without an embedded schema are not
+  99.1 to 99.6 % of the whole body parsed). Saves from older versions without an embedded schema are not
   supported; PlayStation saves were never tried.
 
 Numbers and the full list of gaps: [docs/STATUS.md](docs/STATUS.md).

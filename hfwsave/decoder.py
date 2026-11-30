@@ -12,6 +12,9 @@ serialization; those are decoded by the handlers in CUSTOM. Format description: 
     from hfwsave import decode
     result = decode(path)                  # {"save", "tree", "gaps", "coverage"}
     proof = decode(path, strict=True)      # {"ok", "chain", "holes", "tree", "error", ...}
+
+Besides the object stream the tree holds "PlayerKey", "ObjectIndex" (the save's own list of all objects, used as a
+completeness check) and "RefList".
 """
 import json
 import math
@@ -55,7 +58,8 @@ class Save:
         self.schema_at, self.schema_end, self.types = self._schema()
         self.tid = {t["name"]: n for n, t in enumerate(self.types)}
         self.fieldless = {self.tid[n] for n in FIELDLESS_SYSTEMS if n in self.tid}
-        self.used = bytearray(len(b))   # 1 = byte explained by a decoded field
+        self.used = bytearray(len(b))   # 1 = byte explained by a decoded field (reliable in the object section)
+        self.outer = []                 # (start, end) of parsed blocks behind the object section
         self.bad_refs = 0
         self.strict = False             # plausibility checks raise instead of passing garbage through
         self.stack = []                 # (object offset, type, field) of the value being read
@@ -783,14 +787,109 @@ def header_states(sv, a, fp):
     return out, (a + 82, s)
 
 
-# --- strict mode: structure proof ------------------------------------------------------------------------
+# --- blocks outside the schema's object stream -----------------------------------------------------------------
+def player_key(sv, p):
+    """Six bytes between EconomyManagerRestoreState and PlayerRestoreState: String "player" | u8 (4 or 6) | u8 1.
+    The meaning of the two bytes is open. (The string offset differs between saves, so the raw bytes do too.)"""
+    a = p
+    name, p = sv.value("String", p)
+    x, y = sv.b[p], sv.b[p + 1]
+    if name != "player" or x not in (4, 6) or y != 1:
+        raise ValueError(f"player key block: {name!r}, {x}, {y} at {a}")
+    p += 2
+    sv.mark(a, p)
+    return {"Name": name, "Value0": x, "Value1": y}, p
+
+
+def object_index(sv, p):
+    """Directly after the object stream: count x (type name String | count k | k x object id).
+    -> [{"Type": name, "Ids": [id, ...]}]. It lists every object that has an id (check_object_index)."""
+    a = p
+    n, p = sv.uv(p)
+    out, seen = [], set()
+    for _ in range(n):
+        name, p = sv.value("String", p)
+        k, p = sv.uv(p)
+        if not name or k > len(sv.b) - p:
+            raise ValueError(f"object index: bad entry {name!r} x {k} before {p}")
+        ids = []
+        for _ in range(k):
+            x, p = sv.uv(p)
+            if x in seen:
+                raise ValueError(f"object index: id {x} listed twice before {p}")
+            seen.add(x)
+            ids.append(x)
+        out.append({"Type": name, "Ids": ids})
+    sv.outer.append((a, p))
+    return out, p
+
+
+def _typed_ids(o):
+    if isinstance(o, dict):
+        if "_id" in o:
+            yield o["_id"], o["_type"]
+        for v in o.values():
+            yield from _typed_ids(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from _typed_ids(v)
+
+
+# the index calls object 1 (decoded as QuestSystem) "Story", in every save
+INDEX_ALIASES = {(1, "Story", "QuestSystem")}
+
+
+def check_object_index(index, tree):
+    """Cross-check of the decoded tree against the save's own object list.
+    -> {"missing": listed but not decoded, "extra": decoded but not listed, "renamed": different type}"""
+    listed = {i: e["Type"] for e in index for i in e["Ids"]}
+    decoded = {}
+    for key, value in tree.items():
+        if key not in ("FactDatabase", "MapReveal", "ObjectIndex"):
+            decoded.update(_typed_ids(value))
+    return {"missing": sorted(set(listed) - set(decoded)), "extra": sorted(set(decoded) - set(listed)),
+            "renamed": sorted((i, listed[i], decoded[i]) for i in set(listed) & set(decoded)
+                              if listed[i] != decoded[i] and (i, listed[i], decoded[i]) not in INDEX_ALIASES)}
+
+
+def type_count(sv):
+    """The two bytes in front of the schema's first type: u8 number of types, 00. -> offset of those bytes"""
+    p = sv.schema_at - 2
+    if sv.b[p] != len(sv.types) or sv.b[p + 1] != 0:
+        raise ValueError(f"type count {sv.b[p]} does not match the {len(sv.types)} types of the schema")
+    sv.outer.append((p, p + 2))
+    return p
+
+
+def ref_list(sv, p):
+    """After the schema's last type: count x (empty String | ref2), then 01 01 00 00 00 and the u32 size of the
+    string table. Every entry resolves to a GUID; what the list is for is open. -> ([guid or None], end)"""
+    a = p
+    n, p = sv.uv(p)
+    out = []
+    for _ in range(n):
+        s, p = sv.value("String", p)
+        if s != "":
+            raise ValueError(f"ref list: string {s!r} before {p}")
+        out.append(sv.ref(sv.b[p:p + 2], p))
+        p += 2
+    end = p + 9
+    if sv.b[p:end] != bytes([1, 1, 0, 0, 0]) + struct.pack("<I", len(sv.strtab)) or sv.b[end:end + 5] != b"Alway":
+        raise ValueError(f"ref list does not end at the string table header ({p})")
+    sv.outer.append((a, end))
+    return out, end
+
+
+# --- strict mode: structure proof ------------------------------------------------------------------------------
 def decode_strict(path):
     """Read the object section front to back without any search: every block must start where the previous one
-    ended, and plausibility checks raise. Allowed holes: the open streaming block in the header and the 6 bytes
-    before PlayerRestoreState (both reported in "holes"). The facts are the one start that is searched for.
+    ended, and plausibility checks raise. Then the object index behind it must list exactly the decoded objects,
+    and the type count and the ref list behind the schema must fit. "holes" are the byte ranges inside these parts
+    that are not parsed (the streaming block and the bytes before the type count). The facts are the one start that
+    is searched for. Other unparsed bytes of the file are listed by coverage().
     -> {"ok", "chain": [(start, end, name)], "holes": [(start, end, why)], "error": None or
         {"at": offset of the failing block, "block": name, "field": innermost (offset, type, field), "msg"},
-        "end": last byte read, "section_end"}"""
+        "end": last byte of the object section read, "section_end", "tree", "save"}"""
     sv = Save(path)
     sv.strict = True
     a, z = sv.sec["objects"]
@@ -835,8 +934,8 @@ def decode_strict(path):
                 raise ValueError(f"{sv.types[tid]['name']} out of schema order at {at}")
             last = tid
             name = block = sv.types[tid]["name"]
-            if chain[-1][2] == "EconomyManagerRestoreState" and name != "PlayerRestoreState":
-                raise ValueError(f"expected PlayerRestoreState after the 6 bytes, found {name}")
+            if chain[-1][2] == "PlayerKey" and name != "PlayerRestoreState":
+                raise ValueError(f"expected PlayerRestoreState after the player key, found {name}")
             if first:
                 o, q = sv.obj(at)
             else:
@@ -846,8 +945,7 @@ def decode_strict(path):
             tree[name] = o
             p = res["end"] = q
             if name == "EconomyManagerRestoreState":
-                holes.append((p, p + 6, "6 bytes before PlayerRestoreState"))
-                p = res["end"] = p + 6
+                step("PlayerKey", player_key, p)
             elif name == "PlayerRestoreState":
                 step("MapReveal", map_reveal, p)
         block = "end of section"
@@ -855,6 +953,22 @@ def decode_strict(path):
             raise ValueError(f"last object ends at {p}, section ends at {z}")
         if "ChallengeManagerRestoreState" not in tree:
             raise ValueError("section ends before ChallengeManagerRestoreState")
+        block = "ObjectIndex"
+        index, q = object_index(sv, z)
+        tree["ObjectIndex"] = index
+        diff = check_object_index(index, tree)
+        if any(diff.values()):
+            raise ValueError("object index differs from the decoded objects: "
+                             + ", ".join(f"{k} {len(v)} {v[:5]}" for k, v in diff.items() if v))
+        chain.append((z, q, "ObjectIndex"))
+        block, p = "type count", q
+        c = type_count(sv)
+        if c < q:
+            raise ValueError("object index runs into the schema")
+        holes.append((q, c, "bytes before the type count (format open)"))
+        block, p = "RefList", sv.schema_end
+        tree["RefList"], q = ref_list(sv, sv.schema_end)
+        chain.append((sv.schema_end, q, "RefList"))
         res["ok"] = True
     except (ValueError, IndexError, KeyError, struct.error) as e:
         inner = sv.fail_at[-1] if sv.fail_at else None
@@ -923,18 +1037,70 @@ def decode(path, strict=False):
                 tree[o["_type"]] = o
             break
     gaps += sv.soft_errors
+    # the six bytes before PlayerRestoreState show up as a gap of the walk
+    for g in [g for g in gaps if g[1] - g[0] == 6]:
+        try:
+            tree["PlayerKey"], _ = player_key(sv, g[0])
+            gaps.remove(g)
+            break
+        except (ValueError, IndexError):
+            pass
+    _decode_around(sv, tree, z + 4, gaps)
     return {"save": sv, "tree": tree, "gaps": gaps, "coverage": coverage(sv)}
 
 
+def _decode_around(sv, tree, section_end, gaps):
+    """Normal mode: the object index, the type count and the ref list. A failure is reported as a gap."""
+    try:
+        tree["ObjectIndex"], q = object_index(sv, section_end)
+        diff = check_object_index(tree["ObjectIndex"], tree)
+        if any(diff.values()):
+            gaps.append((section_end, section_end, "object index differs from the decoded objects: "
+                         + ", ".join(f"{k} {len(v)}" for k, v in diff.items() if v)))
+    except (ValueError, IndexError) as e:
+        gaps.append((section_end, sv.schema_at, f"object index ({e})"))
+    try:
+        type_count(sv)
+    except (ValueError, IndexError) as e:
+        gaps.append((sv.schema_at - 2, sv.schema_at, str(e)))
+    try:
+        tree["RefList"], _ = ref_list(sv, sv.schema_end)
+    except (ValueError, IndexError) as e:
+        gaps.append((sv.schema_end, sv.schema_end, f"ref list ({e})"))
+
+
 def coverage(sv):
-    """Explained bytes. The object section counts only decoded fields; the structural sections (schema,
-    string table, name index, GUID table, trailer) count as explained once they parse."""
+    """Explained bytes: only bytes that a reader actually parsed. Every other range of the body is in "unread"
+    as (start, end, where). "objects" is the object section; "body" is the whole body."""
+    b = sv.b
     a, z = sv.sec["objects"]
+    mask = bytearray(len(b))
+    # sv.used only counts inside the object section: attempts of the resync leave stray marks behind it
+    mask[a:z + 4] = sv.used[a:z + 4]
+    strtab_at = b.find(b"AlwaysLoadedStreamingStrategyInstance")
+    strtab_end = strtab_at + len(sv.strtab)
+    guids_at, guids_end = sv.sec["guids"]
+    parsed = [(0, b.find(b"\0") + 1),                    # build string (read by read_header)
+              (sv.schema_at, sv.schema_end),              # type list
+              (strtab_at, strtab_end),                    # string table
+              (strtab_end, strtab_end + 4),               # name index: only the count is read
+              (guids_at, guids_end),                      # GUID table
+              (len(b) - 8, len(b) - 4)]                   # trailer: u32 a (u32 b is not used)
+    for lo, hi in parsed + sv.outer:
+        mask[lo:hi] = b"\1" * (hi - lo)
+    regions = [(a, "fixed start"), (z + 4, "object section"), (sv.schema_at, "between objects and type list"),
+               (strtab_at, "between type list and string table"), (guids_at, "name index entries"),
+               (len(b), "trailer")]
+    unread, p = [], mask.find(0)
+    while p >= 0:
+        q = mask.find(1, p)
+        q = len(b) if q < 0 else q
+        limit, where = next((lim, name) for lim, name in regions if p < lim)
+        q = min(q, limit)
+        unread.append((p, q, where))
+        p = mask.find(0, q)
     obj = sum(sv.used[a:z])
-    body = len(sv.b)
-    t2a, t2z = sv.sec["table2"]
-    struct_bytes = (sv.schema_end - sv.schema_at) + (body - t2z)   # schema + strtab/index/guids/trailer
-    return {"objects": z - a, "objects_explained": obj, "body": body,
-            "body_explained": obj + struct_bytes + a,                 # + fixed header before the objects
-            "objects_pct": round(100 * obj / (z - a), 1),
-            "body_pct": round(100 * (obj + struct_bytes + a) / body, 1)}
+    explained = sum(mask)
+    return {"objects": z - a, "objects_explained": obj, "body": len(b), "body_explained": explained,
+            "objects_pct": round(100 * obj / (z - a), 1), "body_pct": round(100 * explained / len(b), 1),
+            "unread": unread}
