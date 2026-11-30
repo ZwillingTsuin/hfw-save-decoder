@@ -1,0 +1,16 @@
+# game saves and anything decoded from them (personal data, game content): never commit
+*.dat
+*.png
+/out/
+/saves/
+/tests/local/
+*.save.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# local
+*.tmp
+.env
