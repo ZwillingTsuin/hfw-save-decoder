@@ -14,7 +14,7 @@ serialization; those are decoded by the handlers in CUSTOM. Format description: 
     proof = decode(path, strict=True)      # {"ok", "chain", "holes", "tree", "error", ...}
 
 Besides the object stream the tree holds "PlayerKey", "ObjectIndex" (the save's own list of all objects, used as a
-completeness check) and "RefList".
+completeness check), "PreSchemaRefs" and "RefList". hfwsave.rebuild writes a strictly decoded save back in memory.
 """
 import json
 import math
@@ -60,6 +60,8 @@ class Save:
         self.fieldless = {self.tid[n] for n in FIELDLESS_SYSTEMS if n in self.tid}
         self.used = bytearray(len(b))   # 1 = byte explained by a decoded field (reliable in the object section)
         self.outer = []                 # (start, end) of parsed blocks behind the object section
+        self.lz4 = []                   # compressed streams of the map tiles, in file order (for rebuild.py)
+        self.name_entries = []          # [(string offset, name)] in the order of the name index
         self.bad_refs = 0
         self.strict = False             # plausibility checks raise instead of passing garbage through
         self.stack = []                 # (object offset, type, field) of the value being read
@@ -725,7 +727,7 @@ def map_reveal(sv, p, decompress=False):
     if not n:
         raise ValueError(f"map reveal: no tiles at {p}")
     p += 1
-    tiles = []
+    tiles, streams = [], []
     for _ in range(n):
         c, slot = sv.b[p], sv.b[p + 1]
         side, p = sv.uv(p + 2)
@@ -735,6 +737,7 @@ def map_reveal(sv, p, decompress=False):
         px = lz4_block(sv.b[p:p + ln], side * side)   # always: it is also the check that this is the block
         px = px if decompress else None
         tiles.append([c, slot, side, px])
+        streams.append(sv.b[p:p + ln])
         p += ln
     # then u8 n | n x (u16 key, u8 flag, 3 x f64 world position) | u16: world points, maybe map markers
     n = sv.b[p]
@@ -752,6 +755,7 @@ def map_reveal(sv, p, decompress=False):
     tail = struct.unpack_from("<H", sv.b, p)[0]
     p += 2
     sv.mark(a, p)
+    sv.lz4 = streams
     return {"Tiles": tiles, "Points": points, "Tail": tail, "_at": a}, p
 
 
@@ -783,6 +787,7 @@ def header_states(sv, a, fp):
            "Ref": sv.r2g.get(b[a + 29:a + 31]), "Flag": b[a + 31],
            "Position2": sv.finite(struct.unpack_from("<3d", b, a + 32), a + 32),
            "Block3": sv.finite(struct.unpack_from("<3d", b, a + 56), a + 56),
+           "Value80": struct.unpack_from("<H", b, a + 80)[0],
            "SceneManager": [sv.r2g[b[q + 2 * i:q + 2 * i + 2]] for i in range(n)]}
     return out, (a + 82, s)
 
@@ -880,13 +885,86 @@ def ref_list(sv, p):
     return out, end
 
 
+def pre_schema_refs(sv, p):
+    """Between the object index and the type count: u8 count x (u8 value, ref2). Seen: two or three entries, values
+    2, 4 and 6. Meaning open. Must end exactly at the type count. -> ([{"Value", "Ref"}], end)"""
+    a = p
+    n = sv.b[p]
+    p += 1
+    end = sv.schema_at - 2
+    if p + 3 * n != end:
+        raise ValueError(f"pre-schema refs: {n} entries do not fill the {end - a} bytes at {a}")
+    out = []
+    for _ in range(n):
+        out.append({"Value": sv.b[p], "Ref": sv.ref(sv.b[p + 1:p + 3], p + 1)})
+        p += 3
+    sv.outer.append((a, p))
+    return out, p
+
+
+def _crc32c_table():
+    table = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = (c >> 1) ^ 0x82F63B78 if c & 1 else c >> 1
+        table.append(c)
+    return table
+
+
+_CRC32C = _crc32c_table()
+
+
+def name_hash(name):
+    """Hash of the name index: CRC32C (Castagnoli) with start value 0 and no final XOR, top bit cleared."""
+    c = 0
+    for x in name.encode():
+        c = _CRC32C[(c ^ x) & 255] ^ (c >> 8)
+    return c & 0x7FFFFFFF
+
+
+def name_index(sv):
+    """Behind the string table: u32 n, n x (u32 name_hash, u32 string offset). One entry per string, including the
+    empty one; ends where the GUID table starts. Checks every hash, and that the string table holds nothing but the
+    listed strings. The order of the entries is not explained. -> [(offset, name)] in file order"""
+    a, z = sv.sec["name_index"]
+    n = struct.unpack_from("<I", sv.b, a)[0]
+    if a + 4 + 8 * n != z:
+        raise ValueError(f"name index: {n} entries do not fill {z - a} bytes")
+    out, rebuilt = [], bytearray(len(sv.strtab))
+    for i in range(n):
+        h, off = struct.unpack_from("<II", sv.b, a + 4 + 8 * i)
+        name = sv.name(off)
+        if name is None:
+            raise ValueError(f"name index: offset {off} is not a string start")
+        if name_hash(name) != h:
+            raise ValueError(f"name index: hash of {name!r} is {name_hash(name):#x}, the save has {h:#x}")
+        rebuilt[off:off + len(name.encode())] = name.encode()
+        out.append((off, name))
+    if bytes(rebuilt) != bytes(sv.strtab) or len({name for _, name in out}) != n:
+        raise ValueError("name index: does not describe the string table completely and uniquely")
+    sv.outer.append((a, z))
+    sv.name_entries = out
+    return out
+
+
+def trailer(sv, table_header):
+    """Last 8 bytes: u32 a, u32 b, both counted from 0x200 (where the position starts): a = end of the object
+    section, b = start of the string table header behind the ref list."""
+    a, b = struct.unpack_from("<II", sv.b, len(sv.b) - 8)
+    if b + 0x200 != table_header:
+        raise ValueError(f"trailer b = {b} does not point to the string table header at {table_header}")
+    sv.outer.append((len(sv.b) - 8, len(sv.b)))
+    return a, b
+
+
 # --- strict mode: structure proof ------------------------------------------------------------------------------
 def decode_strict(path):
     """Read the object section front to back without any search: every block must start where the previous one
-    ended, and plausibility checks raise. Then the object index behind it must list exactly the decoded objects,
-    and the type count and the ref list behind the schema must fit. "holes" are the byte ranges inside these parts
-    that are not parsed (the streaming block and the bytes before the type count). The facts are the one start that
-    is searched for. Other unparsed bytes of the file are listed by coverage().
+    ended, and plausibility checks raise. Then the object index behind it must list exactly the decoded objects, and
+    the pre-schema refs, the type count, the ref list, the name index and the trailer must fit. "holes" are the byte
+    ranges inside the object section that are not parsed (the streaming block). The facts are the one start that is
+    searched for. Other unparsed bytes of the file are listed by coverage().
     -> {"ok", "chain": [(start, end, name)], "holes": [(start, end, why)], "error": None or
         {"at": offset of the failing block, "block": name, "field": innermost (offset, type, field), "msg"},
         "end": last byte of the object section read, "section_end", "tree", "save"}"""
@@ -961,14 +1039,18 @@ def decode_strict(path):
             raise ValueError("object index differs from the decoded objects: "
                              + ", ".join(f"{k} {len(v)} {v[:5]}" for k, v in diff.items() if v))
         chain.append((z, q, "ObjectIndex"))
-        block, p = "type count", q
-        c = type_count(sv)
-        if c < q:
-            raise ValueError("object index runs into the schema")
-        holes.append((q, c, "bytes before the type count (format open)"))
+        block, p = "PreSchemaRefs", q
+        tree["PreSchemaRefs"], c = pre_schema_refs(sv, q)
+        chain.append((q, c, "PreSchemaRefs"))
+        block, p = "type count", c
+        type_count(sv)
         block, p = "RefList", sv.schema_end
         tree["RefList"], q = ref_list(sv, sv.schema_end)
         chain.append((sv.schema_end, q, "RefList"))
+        block, p = "name index", sv.sec["name_index"][0]
+        name_index(sv)
+        block, p = "trailer", len(sv.b) - 8
+        trailer(sv, q - 9)
         res["ok"] = True
     except (ValueError, IndexError, KeyError, struct.error) as e:
         inner = sv.fail_at[-1] if sv.fail_at else None
@@ -1050,7 +1132,8 @@ def decode(path, strict=False):
 
 
 def _decode_around(sv, tree, section_end, gaps):
-    """Normal mode: the object index, the type count and the ref list. A failure is reported as a gap."""
+    """Normal mode: the blocks behind the object section. A failure is reported as a gap."""
+    q = None
     try:
         tree["ObjectIndex"], q = object_index(sv, section_end)
         diff = check_object_index(tree["ObjectIndex"], tree)
@@ -1059,14 +1142,30 @@ def _decode_around(sv, tree, section_end, gaps):
                          + ", ".join(f"{k} {len(v)}" for k, v in diff.items() if v)))
     except (ValueError, IndexError) as e:
         gaps.append((section_end, sv.schema_at, f"object index ({e})"))
+    if q is not None:
+        try:
+            tree["PreSchemaRefs"], _ = pre_schema_refs(sv, q)
+        except (ValueError, IndexError) as e:
+            gaps.append((q, sv.schema_at - 2, str(e)))
     try:
         type_count(sv)
     except (ValueError, IndexError) as e:
         gaps.append((sv.schema_at - 2, sv.schema_at, str(e)))
+    table_header = None
     try:
-        tree["RefList"], _ = ref_list(sv, sv.schema_end)
+        tree["RefList"], end = ref_list(sv, sv.schema_end)
+        table_header = end - 9
     except (ValueError, IndexError) as e:
         gaps.append((sv.schema_end, sv.schema_end, f"ref list ({e})"))
+    try:
+        name_index(sv)
+    except (ValueError, IndexError, struct.error) as e:
+        gaps.append((*sv.sec["name_index"], str(e)))
+    if table_header is not None:
+        try:
+            trailer(sv, table_header)
+        except ValueError as e:
+            gaps.append((len(sv.b) - 4, len(sv.b), str(e)))
 
 
 def coverage(sv):
@@ -1078,14 +1177,12 @@ def coverage(sv):
     # sv.used only counts inside the object section: attempts of the resync leave stray marks behind it
     mask[a:z + 4] = sv.used[a:z + 4]
     strtab_at = b.find(b"AlwaysLoadedStreamingStrategyInstance")
-    strtab_end = strtab_at + len(sv.strtab)
+    strtab_end = strtab_at + len(sv.strtab)          # name index and trailer are reported by their readers
     guids_at, guids_end = sv.sec["guids"]
     parsed = [(0, b.find(b"\0") + 1),                    # build string (read by read_header)
               (sv.schema_at, sv.schema_end),              # type list
               (strtab_at, strtab_end),                    # string table
-              (strtab_end, strtab_end + 4),               # name index: only the count is read
-              (guids_at, guids_end),                      # GUID table
-              (len(b) - 8, len(b) - 4)]                   # trailer: u32 a (u32 b is not used)
+              (guids_at, guids_end)]                      # GUID table
     for lo, hi in parsed + sv.outer:
         mask[lo:hi] = b"\1" * (hi - lo)
     regions = [(a, "fixed start"), (z + 4, "object section"), (sv.schema_at, "between objects and type list"),

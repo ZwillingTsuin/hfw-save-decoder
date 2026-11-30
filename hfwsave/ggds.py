@@ -31,7 +31,7 @@ def default_save_dir():
 def read_header(path):
     with open(path, "rb") as f:
         head = f.read(0x1b4)
-    magic, ver, _chk, body, png = struct.unpack_from("<4sIIII", head, 0)
+    magic, ver, constant, body, png = struct.unpack_from("<4sIIII", head, 0)
     if magic != b"GGDS":
         raise ValueError("not a GGDS save")
     cstr = lambda o, n: head[o:o + n].split(b"\0", 1)[0].decode("utf-8", "replace")
@@ -39,6 +39,7 @@ def read_header(path):
     # "The Sea of Sands - Level 20 - 15:29:16" or "The Dying Lands - Boss Battle Autosave - 13:56:01"
     m = re.match(r"(.*?) - (.*) - (\d+):(\d\d):(\d\d)$", title)
     out = {"file": Path(path).name, "title": title, "kind": kind, "build": build,
+           "version": ver, "constant": constant,
            "body_size": body, "png_size": png, "mtime": int(Path(path).stat().st_mtime)}
     if m:
         h, mi, s = int(m[3]), int(m[4]), int(m[5])

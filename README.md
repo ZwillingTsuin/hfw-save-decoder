@@ -63,6 +63,8 @@ A decoded tree and a save's thumbnail are your personal data. Think before you s
 | Map | revealed map tiles and the fog of war |
 
 Every save contains an index of all its objects. The decoder checks that what it read matches that index exactly.
+A round trip check writes each save back in memory from the decoded values and compares it byte for byte; a few named
+blocks are copied unchanged ([details](docs/FORMAT.md#round-trip)).
 
 Verified against the game with in-game screenshots: fog of war, quest tracking, inventory and stash amounts,
 medicine pouch, skill points and bought skills, machine scan and kill counters, player position. The other field
@@ -72,15 +74,16 @@ names come from the save's own embedded schema.
 
 - **No names, only GUIDs.** Items, quests and places come out as GUIDs. Their names are in the game files, which
   this project does not read; for readable names you need your own lookup from the game data.
-- **No writing.** It cannot change or create saves.
-- **A few bytes are not parsed:** the streaming data in the header, most of the fixed bytes at the start, the entries
-  of the name index and a few single bytes. Every such range is listed by `--coverage`.
+- **No save editing.** It never writes a file. The round trip check rebuilds a save in memory only to test the
+  decoder.
+- **Two blocks are not parsed:** the streaming data in the header and most of the fixed bytes at the start.
+  `--coverage` lists them, together with everything the round trip has to copy.
 - **Some parsed data has no known meaning:** most of the world clock, some timed world encounters and menu badge
   lists, a list of references behind the schema, small map tiles and map points.
 - **Custom map markers** were not found in the save.
 - **Runtime ids** (some fact contexts, loot containers) are computed by the game; not all of them resolve yet.
 - **Only tested on PC, game version 1.5.80.0** (441 saves of one playthrough: all decode, all pass strict mode,
-  99.1 to 99.6 % of the whole body parsed). Saves from older versions without an embedded schema are not
+  99.5 to 99.9 % of the whole body parsed). Saves from older versions without an embedded schema are not
   supported; PlayStation saves were never tried.
 
 Numbers and the full list of gaps: [docs/STATUS.md](docs/STATUS.md).
@@ -96,6 +99,7 @@ Numbers and the full list of gaps: [docs/STATUS.md](docs/STATUS.md).
 ```
 hfwsave/ggds.py        container: header, position, thumbnail, sections, GUID table
 hfwsave/decoder.py     generic decoder, custom blocks, strict mode
+hfwsave/rebuild.py     round trip check: writes a decoded save back in memory and compares
 hfwsave/inventory.py   inventory, stash, upgrade levels
 hfwsave/equipment.py   equipped gear
 hfwsave/progress.py    quests, loot containers, facts

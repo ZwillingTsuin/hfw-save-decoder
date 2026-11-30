@@ -5,7 +5,7 @@ import unittest
 import uuid
 from pathlib import Path
 
-from hfwsave import decoder, equipment, ggds, inventory, progress
+from hfwsave import decoder, equipment, ggds, inventory, progress, rebuild
 
 
 def fake_save(body, refs=(), types=(), strtab=b"\0"):
@@ -19,6 +19,7 @@ def fake_save(body, refs=(), types=(), strtab=b"\0"):
     sv.fieldless = set()
     sv.used = bytearray(len(sv.b))
     sv.outer = []
+    sv.lz4, sv.name_entries = [], []
     sv.bad_refs = 0
     sv.strict = False
     sv.stack, sv.fail_at, sv.owner, sv.soft_errors = [], None, None, []
@@ -203,6 +204,56 @@ class OuterBlocks(unittest.TestCase):
         self.assertEqual(decoder.ref_list(sv, 0), ([GUID], 14))
         with self.assertRaises(ValueError):             # wrong string table size in the header
             decoder.ref_list(fake_save(body, refs={REF: GUID}, strtab=self.STRTAB + b"\x00"), 0)
+
+
+class RoundTrip(unittest.TestCase):
+    def test_compact_ints_are_the_inverse_of_the_decoder(self):
+        for x in (0, 1, 127, 128, 255, 65535, 65536, 2 ** 32 - 1):
+            self.assertEqual(fake_save(rebuild.uv(x)).uv(0)[0], x)
+        for x in (0, 127, 128, -1, -125, -126, -128, 32767, -32768, 32768, -32769):
+            data = rebuild.sv_int(x)
+            self.assertEqual(fake_save(data).v(0), (x, len(data)))
+        for x in (0, 127, 128, 65535):
+            self.assertEqual(ggds.varint(rebuild.table_count(x), 0)[0], x)
+
+    def test_name_hash(self):
+        self.assertEqual(decoder.name_hash(""), 0)
+        self.assertEqual(decoder.name_hash("EHackedBehaviorMode"), 0x56437406)      # a pair read from a save
+
+    def test_values(self):
+        e = rebuild.Encoder({"types": [], "names": [(1, "abc"), (0, "")], "guid_groups": [[], [GUID]]})
+        self.assertEqual(e.value("GGUUID", GUID), REF)
+        self.assertEqual(e.value("GGUUID", None), bytes([255, 255]))
+        self.assertEqual(e.value("String", "abc"), bytes([0, 1]))
+        self.assertEqual(e.value("Array_uint8", [1, 2]), bytes([2, 1, 2]))
+        self.assertEqual(e.value("EQuestState", "Succeeded")[0], 3)
+
+    def test_pre_schema_refs(self):
+        sv = fake_save(bytes([1, 4, 0, 0, 1, 0]), refs={REF: GUID})
+        sv.schema_at = 6                                    # type count and 00 sit in front of the schema
+        self.assertEqual(decoder.pre_schema_refs(sv, 0), ([{"Value": 4, "Ref": GUID}], 4))
+        sv.schema_at = 7
+        with self.assertRaises(ValueError):
+            decoder.pre_schema_refs(sv, 0)
+
+    def test_name_index(self):
+        strtab = bytes([0]) + b"abc" + bytes([0])
+
+        def build(hash_value):
+            body = struct.pack("<III", 2, 0, 0) + struct.pack("<II", hash_value, 1)
+            sv = fake_save(body, strtab=strtab)
+            sv.sec = {"name_index": (0, len(body))}
+            return sv
+
+        self.assertEqual(decoder.name_index(build(decoder.name_hash("abc"))), [(0, ""), (1, "abc")])
+        with self.assertRaises(ValueError):
+            decoder.name_index(build(decoder.name_hash("abd")))
+
+    def test_trailer(self):
+        sv = fake_save(bytes(0x300) + struct.pack("<II", 5, 0x40))
+        self.assertEqual(decoder.trailer(sv, 0x240), (5, 0x40))
+        with self.assertRaises(ValueError):
+            decoder.trailer(sv, 0x241)
 
 
 class TreeViews(unittest.TestCase):

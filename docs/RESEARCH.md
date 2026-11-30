@@ -17,7 +17,9 @@ All offsets, addresses and observations refer to the **PC version 1.5.80.0** (bu
 | "6 unknown bytes" before `PlayerRestoreState` | structure solved: `"player"` + 2 bytes |
 | Runtime ids (discovery, loot containers, equipment) | rules solved; some ids unresolved |
 | Streaming block in the header | **open** |
-| Name index entries, fixed start, a few bytes before the type count | **not parsed** |
+| Name index, pre-schema refs, trailer | structure solved (hash: CRC32C variant) |
+| Byte-exact round trip | works on 441 / 441, with map tile streams and two unparsed blocks copied |
+| Fixed start | **not parsed** |
 | Start of FactDatabase / SceneManager | found by search, **open** |
 | Meaning of several fields | **open** |
 | Custom map markers | not found in the save |
@@ -81,7 +83,7 @@ Traps:
 - the string offset of the first type name (`FactDatabase`) differs between saves; hard-coding it breaks some saves
 - `WorldTransform` has three variants. Reading it as a fixed 60 bytes broke the horse state and hid the whole player
   state
-- saves written by an older 2024 version contain **no** embedded schema; this approach does not work on them
+- saves of older 2024 builds are not covered by anything here
 
 ## Custom blocks
 
@@ -143,6 +145,31 @@ table offset of a strategy type name**.
 If this holds, the block is a list of (strategy name, reference) pairs with extra data per strategy, close to what
 HZD does. Next: parse it as such in every save, settle the order within a pair and the role of the extra byte, and
 find the counts that delimit the runs.
+
+## Name index, pre-schema refs, trailer
+
+| Question | How it was solved |
+|---|---|
+| name index hash | the empty string has hash 0, so start and final XOR had to cancel. Candidates tested against all (hash, string) pairs of one save: CRC32C with start 0 and no final XOR matched **140 of 271**, every other candidate at most 1. Half matching pointed at one bit: the **top bit is cleared**. Then 117,581 / 117,581 over all saves |
+| 7 or 10 bytes before the type count | tried the known primitives: `1 + 3n` bytes = u8 count, n x (u8, reference). All references resolve |
+| trailer `b` | compared with every landmark over all saves: its distance to the string table is constant (521), so with the same `0x200` base as `a` it is the start of the string table header |
+
+The candidates that were tried and failed for the hash: zlib CRC32, CRC32C with the usual start and final values,
+with and without the terminating NUL, FNV-1, FNV-1a, MurmurHash3-32 with seeds 0 and 42.
+
+## Round trip
+
+Writing a save back from the decoded values found what no read test could:
+
+| Found by the round trip | Detail |
+|---|---|
+| a value that was marked as read but thrown away | 2 bytes in the object header |
+| a wrong idea of the schema layout | the decoder tolerated an optional `00`; the real rule is "a `00` in front of every field string, entries separated by `00`" |
+
+After those two fixes all test saves came out identical. Make the encoder **blind to the original bytes** (it only
+gets decoded values and a named list of copied blocks), otherwise the test proves little. And check that it can fail:
+changing a single decoded value (an item amount, the hour of day, one id in the object index, ...) must change the
+output. Limits of the proof: [FORMAT.md](FORMAT.md#round-trip).
 
 ## Solved late: three blocks and a lesson
 
@@ -341,22 +368,20 @@ No format here should be taken over from HZD without checking it against HFW sav
 
 Ordered from what looks cheapest. These are suggestions, not tested results.
 
-1. **Small unparsed ranges.** The name index (find the hash function over the strings, then verify every entry),
-   the 7 or 10 bytes before the type count, and trailer `b`.
-2. **Streaming block.** Follow the string offset lead above, using only the data. Test pairs do not help here. If the
-   data is not enough, find the serializer of the streaming strategy classes through RTTI and read the write code
+1. **Streaming block.** Follow the string offset lead above, using only the data. Test pairs do not help here. If
+   the data is not enough, find the serializer of the streaming strategy classes through RTTI and read the write code
    (`types.json` has the classes, but no fields for the `...Instance` types).
-3. **Fixed start** (476 bytes), then the **searched start points**: with every block in front parsed, the search
-   becomes a cross-check.
-4. **Byte-exact round trip:** write the decoded data back out in memory and compare it with the original. No range
-   may be passed through unread, otherwise the test proves nothing; compressed map tiles are the exception, because
-   compressing them again need not give the same bytes.
+2. **Fixed start** (476 bytes). With it and the streaming block parsed, the round trip copies only the map tile
+   streams, and the two **searched start points** can be turned into cross-checks.
+3. **Meanings** of the blocks that are parsed but not understood: the ref list, the pre-schema refs (and why the
+   first player key byte is twice their count), the order of the name index.
+4. **An LZ4 compressor that reproduces the game's streams** would remove the last copied block that is not an image.
 5. **Unresolved runtime ids.** Look at the remaining call sites of `v3`. Try the data section brute force described
    above for constants. Other possibilities: constants stored in game data, other nesting forms, scenes that a
    reference walk over the game data does not reach.
 6. **Two active jobs.** One save with a workbench job and a trading job at the same time decides the open question of
    the quest system tail.
-7. **Unknown meanings** (ref list, player key bytes, world clock fields, lists after the facts, encounter timers, other menu badge lists, small
+7. **More unknown meanings** (player key bytes, world clock fields, lists after the facts, encounter timers, other menu badge lists, small
    map tiles and map points, the byte per spawn entry): one-action test pairs, compared as decoded trees.
 8. **Names:** see the section above.
 9. **Other versions and platforms** are untested. `python cli.py <save> --strict` shows the first block and offset

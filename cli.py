@@ -3,7 +3,7 @@ Command line front end of hfwsave. Saves are only read.
 
   python cli.py --list                      saves in the save folder, newest first
   python cli.py <save>                      header + coverage
-  python cli.py <save> --coverage           explained bytes, top-level systems, gaps
+  python cli.py <save> --coverage           parsed bytes, systems, gaps, round trip with its list of copied blocks
   python cli.py <save> --tree [--depth N]   decoded tree as an outline
   python cli.py <save> --json out.json      write the decoded tree as JSON ("-" = stdout)
   python cli.py <save> --strict             structure proof without any resync (exit code 1 if it fails)
@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import hfwsave
+from hfwsave import rebuild
 
 
 def find_save(name, folder):
@@ -51,6 +52,21 @@ def outline(value, name, depth, max_depth, max_items):
         outline(v, k, depth + 1, max_depth, max_items)
     if len(children) > max_items:
         print(f"{pad}  ... {len(children) - max_items} more")
+
+
+def print_rebuild(path):
+    """Round trip in memory; nothing is written."""
+    try:
+        report = rebuild.verify(path)
+    except (ValueError, KeyError, IndexError, OverflowError, struct.error) as e:
+        print(f"round trip: not possible ({e})")
+        return
+    verdict = "identical" if report["identical"] else f"DIFFERS at byte {report['first_difference']}"
+    total = sum(report["opaque"].values())
+    print(f"round trip: rebuilt file is {verdict} ({report['size']} bytes)")
+    print(f"copied unchanged, not rebuilt: {total} bytes = {100 * total / report['size']:.2f} % of the file")
+    for name, size in report["opaque"].items():
+        print(f"  {size:>7} bytes  {name}: {rebuild.OPAQUE[name]}")
 
 
 def print_coverage(result):
@@ -108,6 +124,7 @@ def main(argv=None):
             print(f"  allowed hole ({z - a} bytes): {why}")
     elif args.coverage or not (args.tree or args.json):
         print_coverage(result)
+        print_rebuild(path)
     if args.tree:
         for k, v in result["tree"].items():
             outline(v, k, 0, args.depth, args.max_items)

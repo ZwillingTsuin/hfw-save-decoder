@@ -18,16 +18,21 @@ from multiprocessing import Pool
 from pathlib import Path
 
 import hfwsave
+from hfwsave import rebuild
 
 SAVES = os.environ.get("HFWSAVE_TEST_SAVES")
 REFERENCE = os.environ.get("HFWSAVE_REFERENCE")
 
-# blocks this package parses and the reference does not; everything else must be identical
-ADDED = ("PlayerKey", "ObjectIndex", "RefList")
+# blocks and fields this package parses and the reference does not; everything else must be identical
+ADDED = ("PlayerKey", "ObjectIndex", "PreSchemaRefs", "RefList")
+ADDED_HEADER_FIELDS = ("Value80",)
 
 
 def shared(tree):
-    return {k: v for k, v in tree.items() if k not in ADDED}
+    out = {k: v for k, v in tree.items() if k not in ADDED}
+    if "Header" in out:
+        out["Header"] = {k: v for k, v in out["Header"].items() if k not in ADDED_HEADER_FIELDS}
+    return out
 
 
 def fingerprint(module, path):
@@ -48,8 +53,11 @@ def fingerprint(module, path):
         out["strict"] = repr((s["ok"], chain, shared(s["tree"]), s["error"], s["end"]))
         info["strict_ok"] = s["ok"]
         info["holes"] = tuple(why for _, _, why in s["holes"])
-    except (ValueError, IndexError, KeyError, struct.error) as e:
+        if module is hfwsave and s["ok"]:               # round trip, from the same strict decode
+            info["rebuild"] = rebuild.compare(s, path)
+    except (ValueError, IndexError, KeyError, OverflowError, struct.error) as e:
         out["strict"] = f"{type(e).__name__}: {e}"
+        info["rebuild_error"] = out["strict"]
         info["strict_ok"] = False
     return out, info
 
@@ -95,10 +103,29 @@ class RealSaves(unittest.TestCase):
                 per[where] = per.get(where, 0) + z - a
             for where, n in per.items():
                 unread.setdefault(where, []).append(n)
+        built = [r["rebuild"] for r in cls.results if "rebuild" in r]
+        print(f"  rebuilt byte for byte: {sum(b['identical'] for b in built)}/{len(cls.results)}")
+        for name in rebuild.OPAQUE:
+            sizes = sorted(b["opaque"][name] for b in built)
+            if sizes:
+                print(f"    copied unchanged, {name}: {sizes[0]} to {sizes[-1]} bytes (median {sizes[len(sizes) // 2]})")
+        totals = sorted(sum(b["opaque"].values()) for b in built)
+        if totals:
+            print(f"    copied in total: {totals[0]} to {totals[-1]} bytes (median {totals[len(totals) // 2]}); "
+                  f"over all saves {sum(totals)} of {sum(b['size'] for b in built)} bytes")
+        shares = sorted(100 * (1 - sum(b["opaque"].values()) / b["size"]) for b in built)
+        if shares:
+            print(f"    share of the file rebuilt from decoded values: min {shares[0]:.2f} %, "
+                  f"median {shares[len(shares) // 2]:.2f} %")
         for where, values in unread.items():
             values.sort()
             print(f"  not parsed, {where}: in {len(values)} saves, {values[0]} to {values[-1]} bytes "
                   f"(median {values[len(values) // 2]})")
+
+    def test_rebuild_is_byte_identical(self):
+        bad = [(r["name"], r.get("rebuild_error") or r.get("rebuild", {}).get("first_difference"))
+               for r in self.results if not r.get("rebuild", {}).get("identical")]
+        self.assertEqual(bad[:5], [], f"{len(bad)} of {len(self.results)} saves differ")
 
     def test_all_decode(self):
         self.assertEqual([(r["name"], r["error"]) for r in self.results if "error" in r], [])
@@ -110,7 +137,7 @@ class RealSaves(unittest.TestCase):
         self.assertEqual([r["name"] for r in self.results if r.get("added") != len(ADDED)], [])
 
     def test_only_known_holes(self):
-        known = ("streaming strategy data (format open)", "bytes before the type count (format open)")
+        known = ("streaming strategy data (format open)",)
         self.assertEqual([r["name"] for r in self.results if r.get("holes") != known], [])
         self.assertEqual([(r["name"], r["gaps"]) for r in self.results
                           if r.get("gaps") != ["streaming strategy data (format open)"]], [])

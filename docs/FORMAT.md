@@ -27,14 +27,14 @@ Offsets are relative to the start of the body.
 | fixed start | 0x000 | build string, then bytes that are **not parsed** |
 | objects | 0x1fc .. `a` + 0x200 | the object stream. The player position (3 x f64) sits at 0x200 |
 | object index | directly after | list of all objects by type (below) |
-| 7 or 10 bytes | | not parsed |
+| pre-schema refs | | u8 n, n x (u8, reference) |
 | type count | | u8 number of types, `00` |
 | schema | | type list (below) |
 | ref list | | count x reference (below), then `01 01 00 00 00`, u32 string table size (0x2000) |
 | string table | | NUL-separated type, field and value strings |
-| name index | | u32 n, then n x 8 bytes, probably (u32 hash, u32 string offset); **only n is read** |
+| name index | | u32 n, n x (u32 hash, u32 string offset) |
 | GUID table | .. end - 8 | 16-byte GUIDs in count-prefixed groups |
-| trailer | last 8 bytes | u32 `a` (used to find the end of the objects), u32 `b` (not used) |
+| trailer | last 8 bytes | u32 `a`, u32 `b` (below) |
 
 `ggds.sections()` locates the string table by its first-used strategy name
 (`AlwaysLoadedStreamingStrategyInstance`); the u32 before it is its size.
@@ -64,8 +64,9 @@ Every save describes its own types. The type list starts at the string offset of
 `00 00`. Each entry:
 
 ```
-name (string offset), u8 field count, 00
-per field:  type, 00, category, 00, name        (three string offsets)
+name (string offset), u8 field count
+per field:  00, type, 00, category, 00, name    (three string offsets)
+entries are separated by 00
 ```
 
 The reference save has 58 types; older saves of the same game version have 56 or 57.
@@ -232,8 +233,21 @@ It lists **every object that has an id**, grouped by type. In all test saves the
 the decoded objects, each once, with the same type name. The one exception, the same in every save: id 1 is listed
 as `Story` and decodes as `QuestSystem`. This makes it a completeness check that comes with every save.
 
-After it, 7 or 10 bytes are not parsed (they start with `02 04`, `02 02`, `03 04` or `03 06`), followed by
-**u8 number of types, `00`** directly in front of the first schema entry.
+### Pre-schema refs and type count
+
+```
+u8 n | n x ( u8 value | reference ) | u8 number of types | 00
+```
+
+In the test saves n is 2 or 3 and the values are 2, 4 and 6. The same three GUIDs appear in all of them (the third
+only when n is 3), every one of them resolves; what they are is unknown. Observed, not explained: the first byte of
+the player key block was always 2 x n (4 in 365 saves, 6 in 76).
+
+### Schema layout
+
+Per type: name (string offset), u8 field count, then every field string (type, category, name; three per field) with
+a `00` in front of it. Entries are separated by `00`; there is none after the last one. This is the layout the round
+trip writes, and it reproduces every test save.
 
 ### Ref list
 
@@ -244,6 +258,24 @@ count (141 to 395) | count x ( String ""  | reference ) | 01 01 00 00 00 | u32 s
 ```
 
 Every reference resolves to a GUID. What the list is for is unknown.
+
+### String table and name index
+
+The string table has a fixed size (`0x2000`), is zero where unused, and holds one empty string between other strings
+(offset 146 in the test saves), which all empty `String` values point to. The name index has **one entry per string,
+the empty one included**:
+
+```
+u32 n | n x ( u32 hash | u32 string offset )
+hash = CRC32C (Castagnoli) of the string, start value 0, no final XOR, top bit cleared
+```
+
+Verified on 117,581 entries of 441 saves, without exception. The order of the entries is not explained.
+
+### Trailer
+
+Both values are counted from `0x200`: `a` + `0x200` is the end of the object section, `b` + `0x200` is the start of
+the string table header (the `01 01 00 00 00` behind the ref list).
 
 ## Strict mode
 
@@ -263,11 +295,33 @@ block must start where the previous one ended. It raises on:
 - an object index that does not list exactly the decoded objects, or lists one under another type
 - a type count that does not match the schema
 - a ref list that does not end exactly at the string table header
+- pre-schema refs that do not fill the space before the type count
+- a name index with a wrong hash, a duplicate or missing string, or a string table that holds anything else
+- a trailer `b` that does not point to the string table header
 
-`holes` reports the unparsed ranges between these parts: the streaming strategy data and the bytes before the type
-count. **They are not the only unparsed bytes of a file:** `coverage()["unread"]` (normal mode) lists every one,
-including the fixed start, the name index entries and trailer `b`.
+`holes` reports the unparsed range inside the object section: the streaming strategy data. **It is not the only
+unparsed range of a file:** `coverage()["unread"]` (normal mode) lists every one, including the fixed start.
 
 What strict mode does **not** prove: the starts of the FactDatabase and of the SceneManager list are still found by
 search; ints, bools and bytes have no plausibility check; and reading a field correctly says nothing about what it
 means.
+
+## Round trip
+
+`hfwsave.rebuild.verify(path)` decodes a save in strict mode, writes it back **in memory** and compares. The encoder
+does not get the original bytes: only the decoded values and these blocks, which are copied unchanged:
+
+| Copied | Why |
+|---|---|
+| fixed start behind the build string | not parsed |
+| streaming strategy data | not parsed |
+| LZ4 streams of the map tiles | decoded, but compressing again need not give the same bytes |
+| thumbnail | PNG image behind the body |
+
+A round trip shows that nothing was dropped or changed on the way from bytes to values. It does **not** show that the
+values are cut correctly (two bytes read as one 16-bit number would pass) or that their meaning is right. A few
+things are written by convention rather than from a stored value: constant bytes such as the `02` object handle in
+the header, the `u32 6` of each fact context and the two zero counts of the menu badge manager, the shortest form of
+every compact integer, and the flags byte of a `StreamingRef` with an empty path (`07` if the reference is set,
+`00` if not). If a save did any of these differently, the round trip would fail on it. The order of the name index
+entries and of the GUID groups is kept as read.
