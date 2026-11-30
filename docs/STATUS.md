@@ -1,4 +1,4 @@
-# Status
+# Status (v0.3.0)
 
 Test set: 441 saves from one playthrough on the PC version, game version 1.5.80.0 (manual, quick, auto and other
 automatic saves). The saves are not part of the repository.
