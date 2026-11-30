@@ -50,11 +50,36 @@ environment variable `HFWSAVE_SAVE_DIR`. Working on a copy is a good habit.
 
 A decoded tree and a save's thumbnail are your personal data. Think before you share them.
 
-## Status
+## What you can read
 
-Tested with game version **1.5.80.0**. On 441 saves of one playthrough: all decode, all pass strict mode, and
-99.0 to 99.8 % of the object section is explained. Not tested: other game versions, PlayStation saves. Older saves
-without an embedded schema are not supported. Details and known gaps: [docs/STATUS.md](docs/STATUS.md).
+| Area | What you get |
+|---|---|
+| Header | save title and kind, level, play time, thumbnail, player position |
+| Quests | state of every quest, objectives, sections, times, which quest is tracked |
+| Facts | the game's fact database: quest flags, trophy progress, collectables, statistics, discovered places |
+| Inventory | inventory and stash with amounts, upgrade levels of weapons and outfits, socketed mods |
+| Player | equipped gear, skills and skill points, level, tools, medicine pouch |
+| World | looted containers and rolled loot, merchants, challenge results (medal, best time), entities with saved state |
+| Map | revealed map tiles and the fog of war |
+
+Verified against the game with in-game screenshots: fog of war, quest tracking, inventory and stash amounts,
+medicine pouch, skill points and bought skills, machine scan and kill counters, player position. The other field
+names come from the save's own embedded schema.
+
+## What you cannot read (yet)
+
+- **No names, only GUIDs.** Items, quests and places come out as GUIDs. Their names are in the game files, which
+  this project does not read; for readable names you need your own lookup from the game data.
+- **No writing.** It cannot change or create saves.
+- **A few blocks of unknown meaning:** part of the streaming data in the header, most of the world clock, some timed
+  world encounters and menu badge lists, small map tiles and map points. The decoder reads past them safely.
+- **Custom map markers** were not found in the save.
+- **Runtime ids** (some fact contexts, loot containers) are computed by the game; not all of them resolve yet.
+- **Only tested on PC, game version 1.5.80.0** (441 saves of one playthrough: all decode, all pass strict mode,
+  99.0 to 99.8 % of the object section explained). Saves from older versions without an embedded schema are not
+  supported; PlayStation saves were never tried.
+
+Numbers and the full list of gaps: [docs/STATUS.md](docs/STATUS.md).
 
 ## Documentation
 
