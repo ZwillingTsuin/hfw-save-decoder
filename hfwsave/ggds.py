@@ -18,14 +18,55 @@ from pathlib import Path
 KINDS = ("manualsave", "quicksave", "autosave", "courtesysave", "preencountersave")
 BODY_OFFSET = 0x194  # the header ends here
 SAVE_DIR_ENV = "HFWSAVE_SAVE_DIR"
+GAME_FOLDER = "Horizon Forbidden West Complete Edition"
+
+
+def documents_dir():
+    """The Documents folder as Windows knows it. It can be moved, for example into OneDrive or to another drive.
+    -> Path, or None (not Windows, or Windows does not say)."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD), ("d", ctypes.c_ubyte * 8)]
+
+        # FOLDERID_Documents {FDD39AD0-238F-46AF-ADB4-6C85480369C7}
+        folder = GUID(0xFDD39AD0, 0x238F, 0x46AF, (ctypes.c_ubyte * 8)(0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7))
+        out = ctypes.c_wchar_p()
+        ask = ctypes.windll.shell32.SHGetKnownFolderPath
+        ask.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)]
+        result = ask(ctypes.byref(folder), 0, None, ctypes.byref(out))
+        path = out.value
+        ctypes.windll.ole32.CoTaskMemFree(out)
+        if result == 0 and path:
+            return Path(path)
+    except (OSError, AttributeError, ValueError):
+        pass
+    try:
+        import winreg
+        key = "Software/Microsoft/Windows/CurrentVersion/Explorer/User Shell Folders".replace("/", chr(92))
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
+            return Path(os.path.expandvars(winreg.QueryValueEx(k, "Personal")[0]))
+    except (OSError, ImportError):
+        return None
 
 
 def default_save_dir():
-    """$HFWSAVE_SAVE_DIR, else the game's folder in ~/Documents (it holds one sub-folder per user)."""
+    """The folder that holds the saves (one sub-folder per user):
+    1. $HFWSAVE_SAVE_DIR, always taken as given
+    2. the game's folder in the Documents folder Windows reports
+    3. the game's folder in ~/Documents
+    Of 2 and 3 the first that exists counts; if neither exists, 2 (or 3 outside Windows)."""
     env = os.environ.get(SAVE_DIR_ENV)
     if env:
         return Path(env).expanduser()
-    return Path("~/Documents/Horizon Forbidden West Complete Edition").expanduser()
+    documents = documents_dir()
+    candidates = [documents / GAME_FOLDER] if documents else []
+    candidates.append(Path("~/Documents").expanduser() / GAME_FOLDER)
+    return next((c for c in candidates if c.is_dir()), candidates[0])
 
 
 def read_header(path):

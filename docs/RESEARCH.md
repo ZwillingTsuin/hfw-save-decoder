@@ -83,7 +83,8 @@ Traps:
 - the string offset of the first type name (`FactDatabase`) differs between saves; hard-coding it breaks some saves
 - `WorldTransform` has three variants. Reading it as a fixed 60 bytes broke the horse state and hid the whole player
   state
-- saves of older 2024 builds are not covered by anything here
+- an older 2024 build (`38/9660601`) carries a schema too, with partly different types, and reads with the same
+  decoder. Facts in these notes were established on the current build unless stated otherwise
 
 ## Custom blocks
 
@@ -107,11 +108,30 @@ Traps:
 4. The corrected layout ([FORMAT.md](FORMAT.md#questsystem-tail)) reads old and new saves. All spawn entries
    resolve to spawn point objects in the game data.
 
-Still undecidable: one machine list per job, or one list plus one byte per job. Both read the same bytes as long as
-only one job is active.
+5. **That was still wrong.** The machine lists are not part of the tail: **every job is followed by its own list.**
+   With one job, "list behind the job" and "first list of the tail" are the same bytes, so every available save agreed.
+   It showed on 2024 saves with four jobs at once, which failed with `varint 0xa0`: the second job was expected where
+   the first job's list stood. A decoder with the old rule would also fail on a current save with two jobs.
+
+Lesson: when a rule has only ever been tested with a count of 0 or 1, its position relative to the counted things is
+untested.
 
 The normal decoder skips an unreadable tail by finding the first position where the four following field-less
 systems decode back to back under strict checks, so that one wrong assumption there does not lose the player state.
+
+## Normal mode lost blocks that strict mode read
+
+On several early saves strict mode passed, yet the resyncing normal mode returned no player state at all. Nothing had
+noticed: tests compared the two modes only where both had a result.
+
+| Cause | Fix |
+|---|---|
+| the walker told "header" from "bare type byte" by looking for `01` after the first byte; a system whose first data byte is `01` was read as a header | after `QuestSystem`, read every system as a bare type byte, as strict mode does |
+| the last walk stopped 4 bytes before the end of the object section; very early saves have a whole block there | walk to the real end |
+| gap reports and ghost objects of the first walk survived after the second walk had read the same bytes properly | drop everything the first walk met from the map block on |
+
+The tests now require for **every** save that normal mode has all core blocks, returns the same values as strict mode
+and contains no system that strict mode does not.
 
 ## Header before the facts (open)
 
@@ -379,10 +399,10 @@ Ordered from what looks cheapest. These are suggestions, not tested results.
 5. **Unresolved runtime ids.** Look at the remaining call sites of `v3`. Try the data section brute force described
    above for constants. Other possibilities: constants stored in game data, other nesting forms, scenes that a
    reference walk over the game data does not reach.
-6. **Two active jobs.** One save with a workbench job and a trading job at the same time decides the open question of
-   the quest system tail.
+6. **Several active jobs on the current build.** The layout was derived from older saves; one current save with two
+   jobs would confirm it.
 7. **More unknown meanings** (player key bytes, world clock fields, lists after the facts, encounter timers, other menu badge lists, small
    map tiles and map points, the byte per spawn entry): one-action test pairs, compared as decoded trees.
 8. **Names:** see the section above.
-9. **Other versions and platforms** are untested. `python cli.py <save> --strict` shows the first block and offset
+9. **Other versions and platforms** beyond the two builds above are untested. `python cli.py <save> --strict` shows the first block and offset
    where a layout differs.

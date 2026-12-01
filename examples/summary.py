@@ -14,15 +14,34 @@ def main():
     path = sys.argv[1]
     header = hfwsave.read_header(path)
     print(f"{header['kind']}: {header['title']}")
-    tree = hfwsave.decode(path)["tree"]
-    states = Counter(q["state"] for q in progress.quests(tree))
-    print("quests:", ", ".join(f"{s} {n}" for s, n in states.most_common()))
-    containers = progress.loot_containers(tree)
-    print(f"loot containers with a saved state: {len(containers)} ({sum(not c['items'] for c in containers)} empty)")
-    items = inventory.items(tree)
-    print(f"inventory: {len(items)} stacks, {sum(i['level'] is not None for i in items)} upgraded items")
-    print(f"equipped slots: {len(equipment.slots(tree))}")
-    print(f"facts: {len(progress.fact_values(tree))} distinct facts")
+    result = hfwsave.decode(path)
+    tree = result["tree"]
+    if result["missing"]:
+        print("not readable in this save:", ", ".join(result["missing"]))
+
+    def show(label, build):
+        try:
+            print(f"{label}: {build()}")
+        except hfwsave.MissingBlock as e:
+            print(f"{label}: {e}")
+
+    def quests():
+        states = Counter(q["state"] for q in progress.quests(tree))
+        return ", ".join(f"{s} {n}" for s, n in states.most_common())
+
+    def loot():
+        containers = progress.loot_containers(tree)
+        return f"{len(containers)} ({sum(not c['items'] for c in containers)} empty)"
+
+    def stacks():
+        items = inventory.items(tree)
+        return f"{len(items)} stacks, {sum(i['level'] is not None for i in items)} upgraded items"
+
+    show("quests", quests)
+    show("loot containers with a saved state", loot)
+    show("inventory", stacks)
+    show("equipped slots", lambda: len(equipment.slots(tree)))
+    show("distinct facts", lambda: len(progress.fact_values(tree)))
 
 
 if __name__ == "__main__":

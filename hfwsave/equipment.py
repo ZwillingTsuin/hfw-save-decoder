@@ -9,6 +9,8 @@ look (it can show another outfit than the equipped one), so it is not used.
 """
 import hashlib
 
+from .blocks import block
+
 EQUIP_NS = bytes.fromhex("81096d2dee664ef6b74cea5fbd8293af")
 
 
@@ -23,7 +25,9 @@ def equip_id(object_uuid):
 def slots(tree):
     """decoded tree -> [{slot, item (resource GUID) or None, active}] for the filled equipment slots;
     active = in hand / worn right now (EquipmentSlotRestoreState.CurrentItems)"""
-    states = {c["_type"]: c for c in tree["PlayerRestoreState"]["ComponentRestoreStates"] if c}
+    states = {c["_type"]: c for c in block(tree, "PlayerRestoreState")["ComponentRestoreStates"] if c}
+    for name in ("InventoryRestoreState", "EquipmentSlotRestoreState"):
+        block(states, name)
     owned = {equip_id(x["ObjectUUID"]): x["Resource"]
              for x in states["InventoryRestoreState"]["InventoryItems"] if x and x.get("ObjectUUID")}
     eq = states["EquipmentSlotRestoreState"]

@@ -119,7 +119,10 @@ hunting ground trial that is running, or won but not yet rewarded.
 | map reveal | not in the schema |
 | ChallengeManagerRestoreState | challenge states; ends exactly at the section end |
 
-Top-level systems appear in the order of the schema's type list.
+Top-level systems appear in the order of the schema's type list. After `QuestSystem` each one is a bare type byte
+followed by its fields. **Do not tell the two object forms apart by looking for the `01` of a header:** the first data
+byte of a system can be `01` as well. The object section ends at `a` + 0x200; very early saves finish with a block
+that lies entirely in its last four bytes.
 
 The two bytes after `"player"` are not understood. The raw bytes of this block differ between saves only because the
 string table offset of `player` does.
@@ -168,10 +171,22 @@ per quest (tracked flag, objectives). Two custom parts:
 - QuestSave: count x (section ref, u8 state `0 Unavailable, 1 Available, 2 Completed, 3 Blocked`, ref, f32)
 - representation: count x (objective ref, QuestObjectiveSave object)
 
+#### Generated quests
+
+`DynamicQuestManager.Saves` holds one `GeneratedQuestSave` per active job. **Each one is followed by its own list**
+before the next job starts:
+
+```
+GeneratedQuestSave (schema fields) | count k | k x (machine entity resource, generated id)
+```
+
+These are the machines the job asks for. With a single job this cannot be told apart from one list stored behind all
+jobs; saves with several jobs at once show the interleaving. (Seen with four jobs in two saves of the older build.)
+The decoder keeps the list on the job (`Machines`) and repeats all of them in `QuestSystem["JobMachines"]`.
+
 #### QuestSystem tail
 
-After the schema fields: first **one list per active generated quest** (`DynamicQuestManager.Saves`), each
-count x (machine entity resource, generated id): the machines the job asks for. Then seven counted lists:
+After the schema fields come seven counted lists:
 
 | List | Entries |
 |---|---|
@@ -180,9 +195,6 @@ count x (machine entity resource, generated id): the machines the job asks for. 
 | 2 trading jobs | generated quest id, transaction requirements, StreamingRef to the trading definition |
 | 3, 5, 6 | (spawn point, owner, u8): spawn points a quest script holds |
 | 4 | empty in every save so far |
-
-Whether the machine lists really come one per job (and not as one list plus one byte per job) cannot be told apart
-with at most one active job in the test saves.
 
 ### WorldEncounterManager and MenuBadgeManager
 

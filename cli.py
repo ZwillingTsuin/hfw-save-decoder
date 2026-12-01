@@ -74,6 +74,8 @@ def print_coverage(result):
     print(f"objects explained {c['objects_explained']}/{c['objects']} bytes = {c['objects_pct']} %, "
           f"whole body {c['body_pct']} %   (embedded schema: {len(sv.types)} types)")
     print("top-level systems: " + ", ".join(result["tree"]))
+    if result["missing"]:
+        print("NOT READABLE in this save: " + ", ".join(result["missing"]))
     start = sv.sec["objects"][0]
     for a, z, why in sorted(result["gaps"]):
         print(f"  gap at {a - start:>7} ({z - a:>6} bytes): {why[:80]}")

@@ -1,14 +1,22 @@
 """
 Quest, loot and fact views of a decoded tree. Everything is returned as GUIDs: names live in the game files and
 are not part of this package.
+
+A view raises MissingBlock if the block it needs was not decoded (see decode()["missing"]). It never returns an
+empty result instead: "not readable" must not look like "nothing collected".
 """
+from .blocks import MissingBlock, block
+
 RUN_STATE = {"Running": 0, "Paused": 1, "Cooldown": 4}  # EQuestRunState
 
 
 def quests(tree):
     """-> [{guid, state, tracked, start_time, last_progress_time, run_state, sections, objectives}]"""
-    story = tree["QuestSystem"]["Story"]
-    reps = {r["QuestResourceUUID"]: r for r in story["Representations"]}
+    story = block(tree, "QuestSystem").get("Story") or {}
+    if "QuestSaves" not in story:
+        raise MissingBlock("QuestSystem.Story.QuestSaves")
+    # the representations only add tracking and objectives: quests are listed without them
+    reps = {r["QuestResourceUUID"]: r for r in story.get("Representations") or []}
     out = []
     for q in story["QuestSaves"]:
         rep = reps.get(q["QuestResourceUUID"])
@@ -30,14 +38,14 @@ def loot_containers(tree):
     return [{"guid": c["LootEntityUUID"],
              "items": [{"item": i["InventoryItemResourceUUID"], "uuid": i["InventoryItemUUID"], "amount": i["Amount"]}
                        for i in c["Items"]]}
-            for c in tree["EconomyManagerRestoreState"]["LootContainerStates"]]
+            for c in block(tree, "EconomyManagerRestoreState")["LootContainerStates"]]
 
 
 def fact_values(tree):
     """fact GUID -> [(context GUID, list name, value)] over all FactDatabase contexts. The game's own trophy
     progress, collectables and statistics are facts."""
     out = {}
-    for ctx, rec in tree["FactDatabase"].items():
+    for ctx, rec in block(tree, "FactDatabase").items():
         if ctx == "_tail":
             continue
         for name, lst in rec.items():

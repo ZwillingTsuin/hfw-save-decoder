@@ -1,11 +1,13 @@
 """Unit tests on synthetic bytes: no save file and no game file needed."""
+import os
 import struct
 import tempfile
 import unittest
+from unittest import mock
 import uuid
 from pathlib import Path
 
-from hfwsave import decoder, equipment, ggds, inventory, progress, rebuild
+from hfwsave import MissingBlock, decoder, equipment, ggds, inventory, progress, rebuild
 
 
 def fake_save(body, refs=(), types=(), strtab=b"\0"):
@@ -254,6 +256,93 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(decoder.trailer(sv, 0x240), (5, 0x40))
         with self.assertRaises(ValueError):
             decoder.trailer(sv, 0x241)
+
+
+class GeneratedQuests(unittest.TestCase):
+    """Each active job is followed by its own machine list."""
+    OTHER = bytes([1, 0])
+
+    def sv(self, data):
+        refs = {REF: GUID, self.OTHER: "b" * 32}
+        return fake_save(data, refs=refs, types=[{"name": "GeneratedQuestSave", "fields": []}])
+
+    def test_two_jobs_each_with_a_list(self):
+        # two jobs one after the other: object header, then count x (ref, ref)
+        data = bytes([5, 1, 0, 1]) + REF + self.OTHER + bytes([7, 1, 0, 0])
+        sv = self.sv(data)
+        first, p = sv.obj(0)
+        second, end = sv.obj(p)
+        self.assertEqual(first["Machines"], [[GUID, "b" * 32]])
+        self.assertEqual((second["Machines"], second["_id"], end), ([], 7, len(data)))
+        encoder = rebuild.Encoder({"types": sv.types, "names": [], "guid_groups": [[], [GUID], ["b" * 32]]})
+        encoder.ref_of = {GUID: REF, "b" * 32: self.OTHER}
+        self.assertEqual(encoder.obj(first) + encoder.obj(second), data)
+
+    def test_absurd_list_length_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.sv(bytes([5, 1, 0, 0x81, 0xFF, 0x7F])).obj(0)
+
+
+class Robustness(unittest.TestCase):
+    def test_system_starting_with_a_01_byte_is_not_read_as_a_header(self):
+        types = [{"name": "QuestSystem", "fields": []},
+                 {"name": "Thing", "fields": [{"type": "uint32", "name": "N", "category": ""}]}]
+        sv = fake_save(bytes([1, 1]), types=types)          # type byte 1, first data byte 1
+        self.assertEqual(decoder._system(sv, 0), ({"_type": "Thing", "N": 1}, 2))
+
+    def test_missing_blocks_are_named_not_hidden(self):
+        for view, name in ((progress.quests, "QuestSystem"), (progress.loot_containers, "EconomyManagerRestoreState"),
+                           (progress.fact_values, "FactDatabase"), (inventory.items, "PlayerRestoreState"),
+                           (equipment.slots, "PlayerRestoreState")):
+            with self.assertRaises(MissingBlock) as caught:
+                view({})
+            self.assertEqual(caught.exception.block, name)
+            self.assertIn(name, str(caught.exception))
+        self.assertTrue(issubclass(MissingBlock, KeyError))
+        with self.assertRaises(MissingBlock):
+            inventory.items({"PlayerRestoreState": {"ComponentRestoreStates": []}})
+
+    def test_quests_without_representations(self):
+        quest = {"QuestResourceUUID": GUID, "State": "Succeeded", "StartTime": 1, "LastProgressTime": 2,
+                 "RunState": "Running", "Sections": []}
+        got = progress.quests({"QuestSystem": {"Story": {"QuestSaves": [quest]}}})
+        self.assertEqual((got[0]["state"], got[0]["tracked"], got[0]["objectives"]), ("Succeeded", False, []))
+
+
+class SaveFolder(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.moved, self.home = self.root / "OneDrive" / "Documents", self.root / "home"
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(ggds.SAVE_DIR_ENV, None)
+
+    def default(self, documents):
+        with mock.patch.object(ggds, "documents_dir", return_value=documents):
+            return ggds.default_save_dir()
+
+    def test_order(self):
+        in_moved = self.moved / ggds.GAME_FOLDER
+        in_home = self.home / "Documents" / ggds.GAME_FOLDER
+        self.assertEqual(self.default(self.moved), in_moved)            # neither exists: what Windows says
+        self.assertEqual(self.default(None), in_home)
+        in_home.mkdir(parents=True)
+        self.assertEqual(self.default(self.moved), in_home)             # only ~/Documents has the folder
+        in_moved.mkdir(parents=True)
+        self.assertEqual(self.default(self.moved), in_moved)            # both: Windows wins
+        os.environ[ggds.SAVE_DIR_ENV] = str(self.root / "elsewhere")
+        self.assertEqual(self.default(self.moved), self.root / "elsewhere")
+
+    def test_documents_dir(self):
+        found = ggds.documents_dir()
+        if os.name == "nt":
+            self.assertIsInstance(found, Path)
+            self.assertTrue(found.is_absolute())
+        else:
+            self.assertIsNone(found)
 
 
 class TreeViews(unittest.TestCase):

@@ -1,16 +1,17 @@
-# Status (v0.3.0)
+# Status (v0.3.1)
 
-Test set: 441 saves from one playthrough on the PC version, game version 1.5.80.0 (manual, quick, auto and other
-automatic saves). The saves are not part of the repository.
+Test set: 458 saves from the PC version: 443 of game version 1.5.80.0 (build `80/9966125`) and 15 of an older build
+from 2024 (`38/9660601`); manual, quick, auto and other automatic saves. The saves are not part of the repository.
 
 | Measure | Result |
 |---|---|
-| saves decoded | 441 / 441 |
-| saves passing strict mode | 441 / 441 |
+| saves decoded | 458 / 458 |
+| saves passing strict mode | 458 / 458 |
+| normal mode: all core blocks present, values equal to strict mode | 458 / 458 |
 | object section parsed | min 99.0 %, median 99.7 %, max 99.8 % |
 | whole body parsed | min 99.5 %, median 99.8 %, max 99.9 % |
-| decoded objects match the save's own object index | 441 / 441 |
-| **rebuilt byte for byte from the decoded values** (with the copied blocks below) | **441 / 441** |
+| decoded objects match the save's own object index | 458 / 458 |
+| **rebuilt byte for byte from the decoded values** (with the copied blocks below) | **458 / 458** |
 
 "Parsed" means a decoder actually read the bytes without an error. It does not mean that every value is understood.
 Version 0.1.0 counted some bytes as explained that nothing read (and did not list two unread regions); its body
@@ -23,15 +24,15 @@ The save is written back in memory and compared byte for byte
 
 | Copied unchanged | Size per save | Why |
 |---|---|---|
-| LZ4 streams of the map tiles | 4,810 to 11,864 bytes (median 10,715) | decoded; recompressing need not match |
+| LZ4 streams of the map tiles | 4,791 to 11,864 bytes (median 10,710) | decoded; recompressing need not match |
 | streaming strategy data | 501 to 2,231 bytes (median 617) | not parsed |
 | fixed start behind the build string | 476 bytes | not parsed |
 | thumbnail | the PNG at the end of the file (the test copies have none) | image |
 
-**Copied in total: 5,885 to 12,971 bytes per save (median 11,842)**; over all 441 test saves 5,100,107 of 291,327,177
+**Copied in total: 5,885 to 13,093 bytes per save (median 11,824)**; over all 458 test saves 5,265,049 of 301,314,702
 bytes. So **at least 97.99 % of every test file (median 98.24 %) is written from decoded values.**
-Separately, all current saves in the game's save folder (63 files from 2026, with thumbnails) were rebuilt
-identically as whole files.
+Separately, saves taken straight from the game's save folder, with their thumbnails, were rebuilt identically as whole
+files.
 
 **Bytes that are not parsed** are therefore only the fixed start and the streaming strategy data. (Earlier states of
 this project also left the name index entries, a few bytes before the type count and trailer `b` unread; version
@@ -73,16 +74,15 @@ read them and ships none of them.
 6. **Runtime ids** (fact contexts, loot containers) are computed by the game. The rule is known and documented in
    [RESEARCH.md](RESEARCH.md#runtime-ids), but not every id resolves yet, and the package does not map them to places
    because that needs data from the game files.
-7. **Quest system tail with two active jobs** has never been observed; strict mode would fail if the assumed layout
-   is wrong.
+7. **Several active jobs** have only been seen in saves of the older build (two saves with four jobs each).
 8. `profile.dat` has never been examined.
 
 Suggestions for closing these gaps: [RESEARCH.md](RESEARCH.md#open-problems-and-next-steps).
 
 ## Not tested
 
-- saves written by other game versions. Saves from older 2024 builds are **not supported** and have not been
-  studied
+- saves written by game builds other than the two above. Of the older build only 15 saves were available; **meanings**
+  were verified on the current build only
 - PlayStation saves, and PC copies from stores other than the one the test set came from
 - content the test playthrough has not reached: new content may bring unknown enum values or custom blocks. The
   normal decoder then reports a gap; strict mode reports the failing block and offset

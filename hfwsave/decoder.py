@@ -389,19 +389,31 @@ def _badges(sv, p, depth):
     return {"Refs": seen, "Lists": lists}, p
 
 
+def _generated_quest(sv, p, depth):
+    """GeneratedQuestSave (an active job) is followed by its own list: count x (machine EntityResource, generated id),
+    the machines the job asks for (docs/FORMAT.md "Generated quests")."""
+    n, p = sv.uv(p)
+    if n > 1000:
+        raise ValueError(f"generated quest: {n} machines at {p}")
+    machines = []
+    for _ in range(n):
+        x, p = sv.value("GGUUID", p)
+        y, p = sv.value("GGUUID", p)
+        machines.append([x, y])
+    return {"Machines": machines}, p
+
+
 def _questsystem(sv, p, depth):
-    """QuestSystem tail after its fields (docs/FORMAT.md "QuestSystem tail"):
-    JobMachines: one list per GeneratedQuestSave of DynamicQuestManager.Saves (the active jobs), each
-        n x (machine EntityResource, generated id) = the machines the job asks for
-    then seven counted lists: 0 UpgradeJobs (job quest id, StreamingRef InventoryItemResource) | 1 empty so far |
-    2 TradingJobs (generated quest id, TransactionRequirementsContainer, StreamingRef MerchantItemTradingDefinition) |
-    3, 5, 6 (SpawnpointGame, owner: Scene or runtime entity id, u8) = spawn points a quest script holds | 4 empty so far.
+    """QuestSystem tail after its fields: seven counted lists (docs/FORMAT.md "QuestSystem tail").
+    "JobMachines" repeats the machine list of every active job, in the order of DynamicQuestManager.Saves.
     Non-strict: if the tail does not read, skip to the next system (_tail_resync) instead of losing the rest."""
     owner = sv.owner or {}
     jobs = ((owner.get("DynamicQuestManager") or {}).get("Saves")) or []
+    machines = [job.get("Machines", []) for job in jobs if job]
     a = p
     try:
-        return _questsystem_tail(sv, p, len(jobs))
+        extra, q = _questsystem_tail(sv, p)
+        return {"JobMachines": machines, **extra}, q
     except (ValueError, IndexError, KeyError, struct.error) as e:
         if sv.strict:
             raise
@@ -410,10 +422,10 @@ def _questsystem(sv, p, depth):
             raise
         sv.soft_errors.append((a, q, f"QuestSystem tail skipped ({e})"))
         sv.fail_at = None
-        return {"TailError": str(e)}, q
+        return {"JobMachines": machines, "TailError": str(e)}, q
 
 
-def _questsystem_tail(sv, p, n_jobs):
+def _questsystem_tail(sv, p):
     def pair(p):
         x, p = sv.value("GGUUID", p)
         y, p = sv.value("GGUUID", p)
@@ -446,10 +458,7 @@ def _questsystem_tail(sv, p, n_jobs):
             lst.append(x)
         return lst, p
 
-    out = {"JobMachines": []}
-    for _ in range(n_jobs):
-        lst, p = counted(pair, p)
-        out["JobMachines"].append(lst)
+    out = {}
     names = ("UpgradeJobs", "List1", "TradingJobs", "Spawns3", "List4", "Spawns5", "Spawns6")
     for name, read in zip(names, (upgrade_job, empty, trading_job, spawn, empty, spawn, spawn)):
         out[name], p = counted(read, p)
@@ -480,7 +489,7 @@ def _tail_resync(sv, a, span=20000):
     return None
 
 
-CUSTOM = {"QuestSystem": _questsystem, "WorldEncounterManager": _encounters, "MenuBadgeManager": _badges, "HabitatSystem": _habitat, "CountdownTimerManager": _timers, "Story": _story, "QuestSave": _questsave, "QuestRepresentationSave": _questrep}
+CUSTOM = {"GeneratedQuestSave": _generated_quest, "QuestSystem": _questsystem, "WorldEncounterManager": _encounters, "MenuBadgeManager": _badges, "HabitatSystem": _habitat, "CountdownTimerManager": _timers, "Story": _story, "QuestSave": _questsave, "QuestRepresentationSave": _questrep}
 
 
 # --- walking the stream ------------------------------------------------------------------------------
@@ -509,6 +518,21 @@ INNER = {"QuestSave", "QuestRepresentationSave", "QuestObjectiveSave", "Countdow
          "SecondaryWeaponAbilityRuntimeDataRestoreState", "PlayerOutfitItemRuntimeDataRestoreState"}
 
 
+def _system(sv, p):
+    """One top-level system at p. QuestSystem has a full object header; every later system is a bare type byte
+    followed by its fields (even if its first data byte is 01, which would look like a header)."""
+    quest = sv.tid["QuestSystem"]
+    if sv.b[p:p + 3] == _hdr(1) + bytes([quest]):
+        return sv.obj(p)
+    tid = sv.b[p]
+    if tid >= len(sv.types) or tid == quest:
+        return sv.obj(p)
+    a = p
+    o, q = sv.fields(tid, p + 1)
+    sv.mark(a, a + 1)
+    return o, q
+
+
 def walk(sv, p, end, max_gap=60000):
     """Decode the top-level systems from p to end. They come in schema order; after a failure, search the
     nearest position where a later root type decodes, and record the skipped bytes as a gap."""
@@ -517,7 +541,9 @@ def walk(sv, p, end, max_gap=60000):
     while p < end:
         snap = bytes(sv.used[p:end])
         try:
-            o, q = sv.obj(p)
+            if sv.b[p] not in rs and sv.b[p:p + 2] != _hdr(1):
+                raise ValueError("not a root")
+            o, q = _system(sv, p)
             if o is None or sv.tid[o["_type"]] not in rs or sv.tid[o["_type"]] <= last:
                 raise ValueError("not a root")
             out.append((p, o))
@@ -534,7 +560,7 @@ def walk(sv, p, end, max_gap=60000):
             if c in rs and c > last and c not in cands:
                 s2, br = bytes(sv.used[j:end]), sv.bad_refs
                 try:
-                    o, q = sv.obj(j)
+                    o, q = _system(sv, j)
                     if q - j >= 32 and sv.bad_refs == br and o["_type"] == sv.types[c]["name"]:
                         cands[c] = j
                         sv.used[j:end] = s2
@@ -1063,6 +1089,7 @@ def decode_strict(path):
 # --- whole save ----------------------------------------------------------------------------------------
 def decode(path, strict=False):
     """Decode a save: facts + all top-level systems after them. Returns a dict with the tree and coverage.
+    A block that cannot be read does not spoil the rest: it is listed in "missing" and explained in "gaps".
     strict=True: the structure proof (decode_strict) instead; no resync."""
     if strict:
         return decode_strict(path)
@@ -1079,12 +1106,17 @@ def decode(path, strict=False):
             gaps.append((ga, gz, "streaming strategy data (format open)"))
         except ValueError as e:
             gaps.append((a, fp, f"header before facts ({e})"))
-        tree["FactDatabase"], p = facts(sv, fp)
-        tail, p = facts_tail(sv, p)
-        tree["FactDatabase"]["_tail"] = tail
+        try:
+            tree["FactDatabase"], p = facts(sv, fp)
+            tail, p = facts_tail(sv, p)
+            tree["FactDatabase"]["_tail"] = tail
+        except (ValueError, IndexError, KeyError, struct.error) as e:
+            tree.pop("FactDatabase", None)
+            gaps.append((fp, fp, f"FactDatabase not readable ({type(e).__name__}: {e})"))
+            p = a
         try:
             tree["WorldClock"], p = world_clock(sv, p)
-        except (ValueError, struct.error):
+        except (ValueError, IndexError, KeyError, struct.error):
             pass
     q = sv.b.find(_hdr(1) + bytes([sv.tid["QuestSystem"]]), p, z)  # QuestSystem: object id 1
     if q > p:
@@ -1108,12 +1140,15 @@ def decode(path, strict=False):
                 continue
             tree["MapReveal"] = mr
             gaps.remove(g)
-            for at, o in out:                       # so were objects "found" inside it (a ghost BuyBackRestoreState)
-                if g[0] <= at < q and tree.get(o["_type"]) is o:
+            # everything the first walk met from here on is read again below: drop its objects (some are resync hits
+            # inside the compressed map data, like a ghost BuyBackRestoreState) and its gap reports
+            for at, o in out:
+                if at >= g[0] and tree.get(o["_type"]) is o:
                     del tree[o["_type"]]
-            for x in [x for x in gaps if g[0] < x[0] < q]:   # resync hits inside the block were false
+            for x in [x for x in gaps if x[0] > g[0]]:
                 gaps.remove(x)
-            out2, g2 = walk(sv, q, z)
+            # up to the real end of the object section (z + 4): early saves end in a block of a few bytes
+            out2, g2 = walk(sv, q, z + 4)
             gaps += g2
             for _, o in out2:
                 tree[o["_type"]] = o
@@ -1128,7 +1163,13 @@ def decode(path, strict=False):
         except (ValueError, IndexError):
             pass
     _decode_around(sv, tree, z + 4, gaps)
-    return {"save": sv, "tree": tree, "gaps": gaps, "coverage": coverage(sv)}
+    missing = [name for name in CORE_BLOCKS if name not in tree]
+    return {"save": sv, "tree": tree, "gaps": gaps, "missing": missing, "coverage": coverage(sv)}
+
+
+# blocks every complete save has; decode() reports the absent ones in result["missing"]
+CORE_BLOCKS = ("FactDatabase", "QuestSystem", "EconomyManagerRestoreState", "PlayerRestoreState",
+               "ChallengeManagerRestoreState", "MapReveal", "ObjectIndex")
 
 
 def _decode_around(sv, tree, section_end, gaps):

@@ -32,7 +32,24 @@ def shared(tree):
     out = {k: v for k, v in tree.items() if k not in ADDED}
     if "Header" in out:
         out["Header"] = {k: v for k, v in out["Header"].items() if k not in ADDED_HEADER_FIELDS}
+    quests = out.get("QuestSystem")
+    jobs = ((quests or {}).get("DynamicQuestManager") or {}).get("Saves")
+    if jobs:                    # this package also stores each job's machine list on the job itself
+        manager = dict(quests["DynamicQuestManager"], Saves=[{k: v for k, v in j.items() if k != "Machines"}
+                                                             for j in jobs])
+        out["QuestSystem"] = dict(quests, DynamicQuestManager=manager)
     return out
+
+
+def normal_differs(normal, strict):
+    """Systems whose values differ between the two modes. The fact database is arranged differently: the strict tree
+    keeps the two lists behind the facts as "FactTail"."""
+    # a system only the normal mode has would be a ghost found by the resync
+    bad = [k for k in normal if k != "FactDatabase" and (k not in strict or repr(normal[k]) != repr(strict[k]))]
+    facts = {k: v for k, v in normal.get("FactDatabase", {}).items() if k != "_tail"}
+    if repr(facts) != repr(strict.get("FactDatabase")):
+        bad.append("FactDatabase")
+    return bad
 
 
 def fingerprint(module, path):
@@ -41,8 +58,12 @@ def fingerprint(module, path):
     out, info = {}, {}
     try:
         r = module.decode(path)
-        out["normal"] = repr(shared(r["tree"]))
+        # per system: the order of the systems in the normal tree is not part of the comparison
+        out["normal"] = sorted((k, repr(v)) for k, v in shared(r["tree"]).items())
         info["coverage"] = r["coverage"]
+        normal_tree = r["tree"]
+        if module is hfwsave:
+            info["missing"] = r["missing"]
         info["added"] = sum(k in r["tree"] for k in ADDED)
         info["gaps"] = sorted(why for _, _, why in r["gaps"])
     except (ValueError, IndexError, KeyError, struct.error) as e:
@@ -53,7 +74,9 @@ def fingerprint(module, path):
         out["strict"] = repr((s["ok"], chain, shared(s["tree"]), s["error"], s["end"]))
         info["strict_ok"] = s["ok"]
         info["holes"] = tuple(why for _, _, why in s["holes"])
-        if module is hfwsave and s["ok"]:               # round trip, from the same strict decode
+        if module is hfwsave and s["ok"]:
+            info["modes_differ"] = normal_differs(normal_tree, s["tree"])
+            # round trip, from the same strict decode
             info["rebuild"] = rebuild.compare(s, path)
     except (ValueError, IndexError, KeyError, OverflowError, struct.error) as e:
         out["strict"] = f"{type(e).__name__}: {e}"
@@ -126,6 +149,12 @@ class RealSaves(unittest.TestCase):
         bad = [(r["name"], r.get("rebuild_error") or r.get("rebuild", {}).get("first_difference"))
                for r in self.results if not r.get("rebuild", {}).get("identical")]
         self.assertEqual(bad[:5], [], f"{len(bad)} of {len(self.results)} saves differ")
+
+    def test_no_block_is_missing(self):
+        self.assertEqual([(r["name"], r["missing"]) for r in self.results if r.get("missing")][:5], [])
+
+    def test_normal_mode_reads_the_same_values_as_strict_mode(self):
+        self.assertEqual([(r["name"], r["modes_differ"]) for r in self.results if r.get("modes_differ")][:5], [])
 
     def test_all_decode(self):
         self.assertEqual([(r["name"], r["error"]) for r in self.results if "error" in r], [])

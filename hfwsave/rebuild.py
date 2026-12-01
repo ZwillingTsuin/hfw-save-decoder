@@ -255,7 +255,7 @@ def _quest_tail(e, o):
                "TradingJobs": lambda x: pair(x) + e.value("StreamingRef_", x[2]),
                "Spawns3": lambda x: pair(x) + bytes([x[2]]), "Spawns5": lambda x: pair(x) + bytes([x[2]]),
                "Spawns6": lambda x: pair(x) + bytes([x[2]])}
-    out = [uv(len(lst)) + b"".join(pair(x) for x in lst) for lst in o["JobMachines"]]
+    out = []                                    # the machine lists are written with their GeneratedQuestSave
     for name in ("UpgradeJobs", "List1", "TradingJobs", "Spawns3", "List4", "Spawns5", "Spawns6"):
         out.append(uv(len(o[name])) + b"".join(writers[name](x) for x in o[name]))
     return b"".join(out)
@@ -263,6 +263,8 @@ def _quest_tail(e, o):
 
 # inverse of decoder.CUSTOM
 CUSTOM = {
+    "GeneratedQuestSave": lambda e, o: uv(len(o["Machines"])) + b"".join(
+        e.ref(x) + e.ref(y) for x, y in o["Machines"]),
     "QuestSystem": _quest_tail,
     "QuestSave": _quest_save,
     "Story": lambda e, o: e.objects(o["QuestSaves"]) + e.objects(o["Representations"]),

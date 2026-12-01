@@ -6,6 +6,8 @@ the save). Counted: what Aloy carries (InventoryRestoreState), the stash (Invent
 coils / weaves socketed in those items ("in" = the item they sit in). Not counted: BuyBackRestoreState (sold items).
 level = upgrades done (ItemUpgradeRuntimeDataRestoreState.UpgradePathIndex + 1), None = none.
 """
+from .blocks import MissingBlock, block
+
 OWNED = ("InventoryRestoreState", "InventoryOverflowRestoreState")
 
 
@@ -23,7 +25,9 @@ def _add(out, entry, parent=None):
 
 
 def items(tree):
-    states = {c["_type"]: c for c in tree["PlayerRestoreState"]["ComponentRestoreStates"] if c}
+    states = {c["_type"]: c for c in block(tree, "PlayerRestoreState")["ComponentRestoreStates"] if c}
+    if OWNED[0] not in states:
+        raise MissingBlock(OWNED[0])
     out = []
     for name in OWNED:
         for entry in states.get(name, {}).get("InventoryItems") or []:

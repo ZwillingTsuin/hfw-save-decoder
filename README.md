@@ -45,8 +45,9 @@ Documents\Horizon Forbidden West Complete Edition\<user id>\*.dat
 ```
 
 `manualsave*`, `quicksave*`, `autosave*`, `courtesysave*`, `preencountersave*` (`profile.dat` is not a game save).
-If your folder is somewhere else (for example a redirected Documents folder), pass `--save-dir` or set the
-environment variable `HFWSAVE_SAVE_DIR`. Working on a copy is a good habit.
+The folder is found in this order: the environment variable `HFWSAVE_SAVE_DIR`; the Documents folder that Windows
+reports (so a Documents folder moved to OneDrive or another drive works); `~/Documents`. Of the last two, the one in
+which the game's folder exists counts. `--save-dir` overrides all of it. Working on a copy is a good habit.
 
 A decoded tree and a save's thumbnail are your personal data. Think before you share them.
 
@@ -82,9 +83,12 @@ names come from the save's own embedded schema.
   lists, a list of references behind the schema, small map tiles and map points.
 - **Custom map markers** were not found in the save.
 - **Runtime ids** (some fact contexts, loot containers) are computed by the game; not all of them resolve yet.
-- **Only tested on PC, game version 1.5.80.0** (441 saves of one playthrough: all decode, all pass strict mode,
-  99.5 to 99.9 % of the whole body parsed). Saves from older versions without an embedded schema are not
-  supported; PlayStation saves were never tried.
+- **Tested on PC only:** 443 saves of game version 1.5.80.0 and 15 of an older 2024 build. All 458 decode, pass
+  strict mode and rebuild byte for byte; 99.5 to 99.9 % of the whole body is parsed. Meanings of fields were checked
+  on 1.5.80.0 only. Saves without an embedded schema are not supported; other builds and PlayStation saves were never
+  tried.
+- **If a block cannot be read,** the rest of the save is still decoded: `decode()["missing"]` names the absent blocks
+  (the CLI prints them), and the views raise `hfwsave.MissingBlock` instead of returning an empty result.
 
 Numbers and the full list of gaps: [docs/STATUS.md](docs/STATUS.md).
 
@@ -93,6 +97,7 @@ Numbers and the full list of gaps: [docs/STATUS.md](docs/STATUS.md).
 - [docs/FORMAT.md](docs/FORMAT.md): the file format
 - [docs/RESEARCH.md](docs/RESEARCH.md): what we tried, what worked and what did not, runtime ids, suggested next steps
 - [docs/STATUS.md](docs/STATUS.md): what works, numbers, gaps
+- [CHANGELOG.md](CHANGELOG.md): changes per version
 
 ## Layout
 
@@ -103,6 +108,7 @@ hfwsave/rebuild.py     round trip check: writes a decoded save back in memory an
 hfwsave/inventory.py   inventory, stash, upgrade levels
 hfwsave/equipment.py   equipped gear
 hfwsave/progress.py    quests, loot containers, facts
+hfwsave/blocks.py      MissingBlock: the error for a block that was not decoded
 hfwsave/data/          types.json (from odradek)
 cli.py, examples/, tests/
 ```
